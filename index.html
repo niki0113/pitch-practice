@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#12141c">
+<meta name="description" content="マイク入力から歌声の音程をリアルタイムに表示する練習用アプリ">
+<title>Pitch Practice｜歌の音程チェッカー</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%8E%A4%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Pitch Practice</h1>
+  <button id="startBtn" class="primary">マイクを開始</button>
+</header>
+
+<main>
+  <section class="readout" aria-live="polite">
+    <div class="note-block">
+      <div id="noteName" class="note-name">–</div>
+      <div id="noteSub" class="note-sub">&nbsp;</div>
+    </div>
+    <div class="meter-block">
+      <div class="meter" id="meter">
+        <div class="meter-zone"></div>
+        <div class="meter-center"></div>
+        <div class="meter-needle" id="needle"></div>
+        <span class="meter-label left">低い</span>
+        <span class="meter-label right">高い</span>
+      </div>
+      <div class="meter-scale"><span>-50</span><span>-25</span><span>0</span><span>+25</span><span>+50</span></div>
+      <div id="centsText" class="cents-text">&nbsp;</div>
+    </div>
+  </section>
+
+  <section class="graph-wrap">
+    <canvas id="graph"></canvas>
+    <div id="hint" class="hint">「マイクを開始」を押して歌ってください。<br>左の鍵盤をタップすると、その音の基準音が鳴ります。</div>
+  </section>
+
+  <details class="settings">
+    <summary>設定</summary>
+    <div class="grid">
+      <label>表記
+        <select id="naming">
+          <option value="ja">ドレミ（C4）</option>
+          <option value="en">C4（ドレミ）</option>
+        </select>
+      </label>
+      <label>基準ピッチ A4
+        <span class="inline"><input id="a4" type="number" min="415" max="466" step="1" value="440"> Hz</span>
+      </label>
+      <label>入力感度 <span id="gateVal"></span>
+        <input id="gate" type="range" min="-70" max="-20" step="1" value="-50">
+      </label>
+      <label>表示範囲（半音）
+        <input id="span" type="range" min="12" max="36" step="1" value="20">
+      </label>
+      <label>表示時間 <span id="windowVal"></span>
+        <input id="window" type="range" min="4" max="20" step="1" value="8">
+      </label>
+      <label class="check"><input id="follow" type="checkbox" checked> 声の高さに合わせて縦軸を追従</label>
+    </div>
+    <div class="level">入力レベル <div class="level-bar"><div id="levelFill"></div><div id="levelGate"></div></div></div>
+  </details>
+</main>
+
+<footer>
+  <span>音声はブラウザ内だけで処理され、外部には送信されません。</span>
+  <a href="https://github.com/niki0113/pitch-practice">GitHub</a>
+</footer>
+
+<script src="pitch.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

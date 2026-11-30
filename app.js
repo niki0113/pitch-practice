@@ -1,0 +1,303 @@
+(function () {
+  'use strict';
+
+  const NOTE_EN = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+  const NOTE_JA = ['ド', 'ド♯', 'レ', 'レ♯', 'ミ', 'ファ', 'ファ♯', 'ソ', 'ソ♯', 'ラ', 'ラ♯', 'シ'];
+  const BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
+  const KEY_W = 64;            // 左端の鍵盤の幅 [CSS px]
+  const IN_TUNE = 10;          // この範囲なら「合っている」[cent]
+  const CLOSE = 25;            // この範囲なら「惜しい」[cent]
+
+  const $ = (id) => document.getElementById(id);
+  const ui = {
+    start: $('startBtn'), note: $('noteName'), sub: $('noteSub'), needle: $('needle'), cents: $('centsText'),
+    canvas: $('graph'), hint: $('hint'), naming: $('naming'), a4: $('a4'), gate: $('gate'), gateVal: $('gateVal'),
+    span: $('span'), window: $('window'), windowVal: $('windowVal'), follow: $('follow'),
+    levelFill: $('levelFill'), levelGate: $('levelGate'),
+  };
+  const g = ui.canvas.getContext('2d');
+
+  // ---- 設定（localStorage に保存。使えない環境では既定値のまま） ----
+  const settings = { naming: 'ja', a4: 440, gate: -50, span: 20, window: 8, follow: true };
+  try { Object.assign(settings, JSON.parse(localStorage.getItem('pitch-practice') || '{}')); } catch (e) { /* 無視 */ }
+  function save() { try { localStorage.setItem('pitch-practice', JSON.stringify(settings)); } catch (e) { /* 無視 */ } }
+  ui.naming.value = settings.naming; ui.a4.value = settings.a4; ui.gate.value = settings.gate;
+  ui.span.value = settings.span; ui.window.value = settings.window; ui.follow.checked = settings.follow;
+  function syncLabels() {
+    ui.gateVal.textContent = settings.gate + ' dB';
+    ui.windowVal.textContent = settings.window + ' 秒';
+    ui.levelGate.style.left = ((settings.gate + 80) / 80 * 100) + '%';
+  }
+  syncLabels();
+  ui.naming.onchange = () => { settings.naming = ui.naming.value; save(); };
+  ui.a4.onchange = () => {
+    const v = Number(ui.a4.value);
+    if (v >= 400 && v <= 480) settings.a4 = v; else ui.a4.value = settings.a4;
+    save();
+  };
+  ui.gate.oninput = () => { settings.gate = Number(ui.gate.value); syncLabels(); save(); };
+  ui.span.oninput = () => { settings.span = Number(ui.span.value); save(); };
+  ui.window.oninput = () => { settings.window = Number(ui.window.value); syncLabels(); save(); };
+  ui.follow.onchange = () => { settings.follow = ui.follow.checked; save(); };
+
+  // ---- 音名の換算 ----
+  const freqToMidi = (f) => 69 + 12 * Math.log2(f / settings.a4);
+  const midiToFreq = (m) => settings.a4 * Math.pow(2, (m - 69) / 12);
+  const pc = (m) => ((m % 12) + 12) % 12;
+  const octave = (m) => Math.floor(m / 12) - 1;
+  function names(m) {
+    const ja = NOTE_JA[pc(m)], en = NOTE_EN[pc(m)] + octave(m);
+    return settings.naming === 'ja' ? [ja, en] : [en, ja];
+  }
+  function centsColor(c) {
+    const a = Math.abs(c);
+    return a <= IN_TUNE ? '#3ddc97' : a <= CLOSE ? '#f5c451' : '#ff6b6b';
+  }
+
+  // ---- 音声入力 ----
+  let audio = null, analyser = null, buf = null, stream = null, demoOsc = null, running = false;
+
+  async function start() {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    await audio.resume();
+    analyser = audio.createAnalyser();
+    analyser.fftSize = audio.sampleRate > 50000 ? 4096 : 2048;
+    buf = new Float32Array(analyser.fftSize);
+
+    if (new URLSearchParams(location.search).has('demo')) {
+      // ?demo：マイクの代わりにビブラート付きの合成音で動作確認する
+      demoOsc = audio.createOscillator();
+      demoOsc.type = 'sawtooth';
+      const lfo = audio.createOscillator(), depth = audio.createGain();
+      lfo.frequency.value = 5.5; depth.gain.value = 4;
+      lfo.connect(depth).connect(demoOsc.frequency); lfo.start();
+      const t = audio.currentTime;
+      [220, 247, 262, 294, 330, 294, 262, 247].forEach((f, i) => demoOsc.frequency.setValueAtTime(f * (1 + (i % 3 - 1) * 0.008), t + i * 0.9));
+      const amp = audio.createGain(); amp.gain.value = 0.2;
+      demoOsc.connect(amp).connect(analyser);
+      demoOsc.start();
+    } else {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        alert('このブラウザではマイクを使えません。HTTPS で開いているか確認してください。');
+        return;
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      audio.createMediaStreamSource(stream).connect(analyser);
+    }
+    running = true;
+    ui.start.textContent = '停止';
+    ui.start.classList.add('stop');
+    ui.hint.style.display = 'none';
+  }
+
+  function stop() {
+    running = false;
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    if (demoOsc) demoOsc.stop();
+    stream = null; demoOsc = null;
+    ui.start.textContent = 'マイクを開始';
+    ui.start.classList.remove('stop');
+    showNone();
+  }
+
+  ui.start.onclick = async () => {
+    try { running ? stop() : await start(); }
+    catch (e) {
+      console.error(e);
+      alert('マイクを開始できませんでした：' + (e.name === 'NotAllowedError' ? 'マイクの使用が許可されていません。' : e.message));
+    }
+  };
+
+  // ---- 基準音（鍵盤タップ） ----
+  let refTone = null; // { midi, until }
+  function playRef(midi) {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    audio.resume();
+    const t = audio.currentTime, dur = 1.2;
+    const osc = audio.createOscillator(), amp = audio.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = midiToFreq(midi);
+    amp.gain.setValueAtTime(0, t);
+    amp.gain.linearRampToValueAtTime(0.25, t + 0.02);
+    amp.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    osc.connect(amp).connect(audio.destination);
+    osc.start(t); osc.stop(t + dur);
+    refTone = { midi, until: performance.now() + dur * 1000 };
+  }
+  ui.canvas.addEventListener('pointerdown', (ev) => {
+    const r = ui.canvas.getBoundingClientRect();
+    if (ev.clientX - r.left > KEY_W) return;
+    playRef(Math.round(yToMidi(ev.clientY - r.top)));
+  });
+
+  // ---- 推定値の平滑化と履歴 ----
+  const recent = [];             // 直近の推定値（中央値フィルタ用）
+  const history = [];            // { t, midi|null }
+  let current = null;            // 表示中の音高（midi の実数）
+  let shown = null;              // 数値表示用にさらに平滑化した音高（ビブラートで針が暴れないように）
+  let lastVoiced = 0;
+  let viewCenter = 57;           // 縦軸の中心（A3）
+
+  function median(a) { const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; }
+
+  function analyse(now) {
+    analyser.getFloatTimeDomainData(buf);
+    const db = Pitch.rmsDb(buf);
+    ui.levelFill.style.width = Math.max(0, Math.min(100, (db + 80) / 80 * 100)) + '%';
+
+    let midi = null;
+    if (db > settings.gate) {
+      const r = Pitch.detectPitchYIN(buf, audio.sampleRate, { minFreq: 60, maxFreq: 1500, threshold: 0.12 });
+      if (r && r.clarity > 0.8) midi = freqToMidi(r.freq);
+    }
+
+    if (midi !== null) {
+      // 直前の値から大きく跳んだら履歴を捨てて新しい音として扱う
+      if (recent.length && Math.abs(midi - recent[recent.length - 1]) > 1.5) recent.length = 0;
+      recent.push(midi);
+      if (recent.length > 5) recent.shift();
+      current = median(recent);
+      lastVoiced = now;
+    } else if (now - lastVoiced > 120) {
+      recent.length = 0;
+      current = null;
+    }
+    history.push({ t: now, midi: midi === null ? null : current });
+  }
+
+  // ---- 表示 ----
+  function showNone() {
+    ui.note.textContent = '–';
+    ui.note.style.color = '';
+    ui.sub.innerHTML = '&nbsp;';
+    ui.cents.innerHTML = '&nbsp;';
+    ui.needle.style.opacity = 0;
+  }
+
+  function showReadout() {
+    if (current === null) { shown = null; showNone(); return; }
+    shown = shown === null || Math.abs(current - shown) > 0.7 ? current : shown + (current - shown) * 0.2;
+    const n = Math.round(shown);
+    const c = (shown - n) * 100;
+    const [main, alt] = names(n);
+    const col = centsColor(c);
+    ui.note.textContent = main;
+    ui.note.style.color = col;
+    ui.sub.textContent = alt + '　' + midiToFreq(shown).toFixed(1) + ' Hz';
+    ui.needle.style.opacity = 1;
+    ui.needle.style.left = (50 + Math.max(-50, Math.min(50, c))) + '%';
+    ui.needle.style.background = col;
+    const r = Math.round(c);
+    ui.cents.textContent = Math.abs(r) <= IN_TUNE ? (r === 0 ? '±0' : (r > 0 ? '+' : '') + r) + ' セント　ぴったり'
+      : (r > 0 ? '+' + r + ' セント　少し高い' : r + ' セント　少し低い');
+    ui.cents.style.color = col;
+  }
+
+  let W = 0, H = 0, dpr = 1;
+  function resize() {
+    dpr = window.devicePixelRatio || 1;
+    const r = ui.canvas.getBoundingClientRect();
+    W = r.width; H = r.height;
+    ui.canvas.width = Math.round(W * dpr);
+    ui.canvas.height = Math.round(H * dpr);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const pxPerSemi = () => H / settings.span;
+  const midiToY = (m) => H / 2 - (m - viewCenter) * pxPerSemi();
+  const yToMidi = (y) => viewCenter + (H / 2 - y) / pxPerSemi();
+
+  function drawGraph(now) {
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const ps = pxPerSemi();
+    const lo = Math.floor(yToMidi(H)) - 1, hi = Math.ceil(yToMidi(0)) + 1;
+    const curNote = current === null ? null : Math.round(current);
+    const refOn = refTone && now < refTone.until;
+
+    // 音名ごとの帯と中心線
+    for (let m = lo; m <= hi; m++) {
+      const y = midiToY(m);
+      if (BLACK[pc(m)]) { g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(KEY_W, y - ps / 2, W - KEY_W, ps); }
+      if (m === curNote || (refOn && m === refTone.midi)) {
+        g.fillStyle = 'rgba(106,168,255,.10)'; g.fillRect(KEY_W, y - ps / 2, W - KEY_W, ps);
+      }
+      g.strokeStyle = pc(m) === 0 ? 'rgba(255,255,255,.22)' : 'rgba(255,255,255,.07)';
+      g.lineWidth = 1;
+      g.beginPath(); g.moveTo(KEY_W, Math.round(y) + .5); g.lineTo(W, Math.round(y) + .5); g.stroke();
+    }
+
+    // 時間の目盛（1 秒ごと）
+    const plotW = W - KEY_W - 8;
+    const sec = settings.window;
+    g.strokeStyle = 'rgba(255,255,255,.04)';
+    for (let s = 1; s < sec; s++) {
+      const x = KEY_W + plotW - s / sec * plotW;
+      g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke();
+    }
+
+    // 音高の軌跡（ずれの大きさで色分け）
+    const tMin = now - sec * 1000;
+    while (history.length && history[0].t < tMin - 500) history.shift();
+    g.lineWidth = 3; g.lineCap = 'round';
+    let prev = null;
+    for (const p of history) {
+      if (p.t < tMin || p.midi === null) { prev = null; continue; }
+      const x = KEY_W + plotW - (now - p.t) / (sec * 1000) * plotW;
+      const y = midiToY(p.midi);
+      if (prev && Math.abs(p.midi - prev.midi) < 1.2 && p.t - prev.t < 150) {
+        g.strokeStyle = centsColor((p.midi - Math.round(p.midi)) * 100);
+        g.beginPath(); g.moveTo(prev.x, prev.y); g.lineTo(x, y); g.stroke();
+      }
+      prev = { x, y, midi: p.midi, t: p.t };
+    }
+    if (current !== null) {
+      g.fillStyle = centsColor((current - Math.round(current)) * 100);
+      g.beginPath(); g.arc(KEY_W + plotW, midiToY(current), 6, 0, Math.PI * 2); g.fill();
+    }
+
+    // 左端の鍵盤
+    g.fillStyle = '#e9ebf2'; g.fillRect(0, 0, KEY_W, H);
+    for (let m = lo; m <= hi; m++) {
+      const y = midiToY(m);
+      const active = m === curNote || (refOn && m === refTone.midi);
+      if (BLACK[pc(m)]) {
+        g.fillStyle = active ? '#3f6fbf' : '#23262f';
+        g.fillRect(0, y - ps / 2, KEY_W * 0.62, ps);
+      } else {
+        if (active) { g.fillStyle = '#9cc3ff'; g.fillRect(0, y - ps / 2, KEY_W, ps); }
+        if (pc(m) === 0 || pc(m) === 5) {
+          g.strokeStyle = '#b5b9c6'; g.beginPath();
+          g.moveTo(0, Math.round(y + ps / 2) + .5); g.lineTo(KEY_W, Math.round(y + ps / 2) + .5); g.stroke();
+        }
+      }
+      if ((pc(m) === 0 || m === curNote) && ps >= 9) {
+        g.fillStyle = BLACK[pc(m)] ? '#ffffff' : '#333846';
+        g.font = '600 ' + Math.min(12, ps * 0.8) + 'px system-ui, sans-serif';
+        g.textAlign = 'right'; g.textBaseline = 'middle';
+        const label = settings.naming === 'ja' ? NOTE_JA[pc(m)] + octave(m) : NOTE_EN[pc(m)] + octave(m);
+        g.fillText(label, KEY_W - 4, y);
+      }
+    }
+    g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(KEY_W - 1, 0, 1, H);
+  }
+
+  function frame() {
+    const now = performance.now();
+    if (running) analyse(now);
+    showReadout();
+
+    // 縦軸の追従：現在の音が中心から離れたら、ゆっくり寄せる
+    if (settings.follow && current !== null) {
+      const margin = settings.span * 0.25;
+      const d = current - viewCenter;
+      if (Math.abs(d) > margin) viewCenter += (d - Math.sign(d) * margin) * 0.08;
+    }
+    drawGraph(now);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
