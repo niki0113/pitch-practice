@@ -4,7 +4,7 @@
   const NOTE_EN = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
   const NOTE_JA = ['ド', 'ド♯', 'レ', 'レ♯', 'ミ', 'ファ', 'ファ♯', 'ソ', 'ソ♯', 'ラ', 'ラ♯', 'シ'];
   const BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
-  const KEY_W = 64;            // 左端の鍵盤の幅 [CSS px]
+  const KEY_W = 72;            // 左端の鍵盤の幅 [CSS px]
   const IN_TUNE = 10;          // この範囲なら「合っている」[cent]
   const CLOSE = 25;            // この範囲なら「惜しい」[cent]
 
@@ -45,9 +45,21 @@
   const midiToFreq = (m) => settings.a4 * Math.pow(2, (m - 69) / 12);
   const pc = (m) => ((m % 12) + 12) % 12;
   const octave = (m) => Math.floor(m / 12) - 1;
+  // カラオケ／ボイトレ表記：A から G# までを一つの区切りとし、hiA = A4 (440 Hz)、mid2C = C4（中央のド）
+  const KARAOKE_PREFIX = ['lowlowlow', 'lowlow', 'low', 'mid1', 'mid2', 'hi', 'hihi', 'hihihi'];
+  const NOTE_SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  function karaoke(m) {
+    const i = Math.max(0, Math.min(KARAOKE_PREFIX.length - 1, Math.floor((m - 9) / 12)));
+    return KARAOKE_PREFIX[i] + NOTE_SHARP[pc(m)];
+  }
   function names(m) {
     const ja = NOTE_JA[pc(m)], en = NOTE_EN[pc(m)] + octave(m);
+    if (settings.naming === 'karaoke') return [karaoke(m), en + '（' + ja + '）'];
     return settings.naming === 'ja' ? [ja, en] : [en, ja];
+  }
+  function keyLabel(m) {
+    if (settings.naming === 'karaoke') return karaoke(m);
+    return (settings.naming === 'ja' ? NOTE_JA[pc(m)] : NOTE_EN[pc(m)]) + octave(m);
   }
   function centsColor(c) {
     const a = Math.abs(c);
@@ -184,6 +196,7 @@
     const [main, alt] = names(n);
     const col = centsColor(c);
     ui.note.textContent = main;
+    ui.note.classList.toggle('long', main.length > 4);
     ui.note.style.color = col;
     ui.sub.textContent = alt + '　' + midiToFreq(shown).toFixed(1) + ' Hz';
     ui.needle.style.opacity = 1;
@@ -274,12 +287,11 @@
           g.moveTo(0, Math.round(y + ps / 2) + .5); g.lineTo(KEY_W, Math.round(y + ps / 2) + .5); g.stroke();
         }
       }
-      if ((pc(m) === 0 || m === curNote) && ps >= 9) {
+      if ((pc(m) === 0 || m === curNote || (settings.naming === 'karaoke' && pc(m) === 9)) && ps >= 9) {
         g.fillStyle = BLACK[pc(m)] ? '#ffffff' : '#333846';
         g.font = '600 ' + Math.min(12, ps * 0.8) + 'px system-ui, sans-serif';
         g.textAlign = 'right'; g.textBaseline = 'middle';
-        const label = settings.naming === 'ja' ? NOTE_JA[pc(m)] + octave(m) : NOTE_EN[pc(m)] + octave(m);
-        g.fillText(label, KEY_W - 4, y);
+        g.fillText(keyLabel(m), KEY_W - 4, y);
       }
     }
     g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(KEY_W - 1, 0, 1, H);
