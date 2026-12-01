@@ -159,6 +159,18 @@ canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%
 .song .grid select { background: #121520; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 14px; }
 .ssettings summary { font-size: 13px; }
 .ssettings { margin-bottom: 6px; }
+.slib { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.slib select { flex: 1; min-width: 0; background: #121520; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; font-size: 14px; }
+.slib .sub-btn { margin: 0; }
+.addsong, .lyricbox, .midiadd { margin: 6px 0; }
+.addsong > summary, .lyricbox > summary, .midiadd > summary { font-size: 13px; }
+.sload input[type=text] { background: #121520; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 14px; }
+.lrow { display: grid; grid-template-columns: auto 1fr 44px; gap: 8px; align-items: center; margin: 4px 0; }
+.lrow input { min-width: 0; background: #121520; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 15px; }
+.lrow .lplay { margin: 0; padding: 6px 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.lcount { font-size: 12px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+#lyricRows .empty { font-size: 12px; color: var(--muted); }
+#lyricRows { max-height: 50vh; overflow-y: auto; }
 .snote { font-size: 11px; color: var(--muted); line-height: 1.7; margin: 4px 0 8px; }
 #songResult .stat-cards { margin-top: 4px; }
 .phrases { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; margin-bottom: 8px; }

@@ -71,12 +71,28 @@
 
   <details class="song" id="songBox">
     <summary>曲で練習（音程正確率）</summary>
-    <div class="sload">
-      <label class="file">メロディ（MIDI ファイル）<input type="file" id="midiFile" accept=".mid,.midi,.kar,audio/midi,audio/x-midi"></label>
-      <button id="sampleSong" class="sub-btn">サンプル曲で試す</button>
-      <label>メロディのトラック <select id="trackSel" disabled><option>未読み込み</option></select></label>
-      <label class="file">伴奏（音声ファイル、なくても可）<input type="file" id="backFile" accept="audio/*"></label>
+    <div class="slib">
+      <select id="songSel" aria-label="保存した曲"><option value="">曲を選んでください</option></select>
+      <button id="songDel" class="sub-btn" disabled>削除</button>
     </div>
+    <details class="addsong" id="addSong">
+      <summary>曲を追加</summary>
+      <p class="snote">曲の音源を、ボーカルだけの音源（歌声）と、ボーカルを抜いた音源（伴奏）に分けてから読み込みます。分けるには、無料のソフト Ultimate Vocal Remover（Windows と Mac）などを使います。歌声からメロディを自動で作り、歌声と伴奏と一緒にこのブラウザに保存します。</p>
+      <div class="sload">
+        <label>曲名（空欄ならファイル名）<input type="text" id="newName"></label>
+        <label class="file">歌声（ボーカルだけの音源）<input type="file" id="vocalFile" accept="audio/*"></label>
+        <label class="file">伴奏（なくても可）<input type="file" id="backFile" accept="audio/*"></label>
+        <button id="makeMelody" class="primary">メロディを作って保存</button>
+      </div>
+      <div id="makeStatus" class="mstatus"></div>
+      <details class="midiadd">
+        <summary>MIDI ファイルから作る</summary>
+        <div class="sload">
+          <label class="file">メロディ（MIDI ファイル）<input type="file" id="midiFile" accept=".mid,.midi,.kar,audio/midi,audio/x-midi"></label>
+          <label>メロディのトラック <select id="trackSel" disabled><option>未読み込み</option></select></label>
+        </div>
+      </details>
+    </details>
     <div id="songInfo" class="sinfo"></div>
     <div class="transport">
       <button id="songPlay" class="primary">再生</button>
@@ -94,12 +110,18 @@
       <label class="check"><input id="guideOn" type="checkbox"> ガイドメロディを鳴らす</label>
       <label>ガイドの音量 <input id="guideVol" type="range" min="0" max="0.6" step="0.05"></label>
       <label>伴奏の音量 <input id="backVol" type="range" min="0" max="1" step="0.05"></label>
+      <label>元の歌声の音量 <input id="vocalVol" type="range" min="0" max="1" step="0.05"></label>
       <label>伴奏とメロディのずれ <span id="backOffsetVal"></span>
         <input id="backOffset" type="range" min="-2000" max="2000" step="10"></label>
       <label>タイミング補正 <span id="latencyVal"></span>
         <input id="latency" type="range" min="0" max="500" step="10"></label>
     </div>
     <p class="snote">伴奏やガイドをスピーカーで鳴らすと、マイクがその音を拾って採点が狂います。イヤホンを使ってください。Bluetooth イヤホンは音の遅れが大きいので、緑の帯と自分の声の線が横にずれるときは「タイミング補正」を大きくしてください。</p>
+    </details>
+    <details class="lyricbox" id="lyricBox">
+      <summary>歌詞の入力</summary>
+      <p class="snote">フレーズごとに、ひらがなで入力すると一文字ずつ音符に割り当てます（「きょ」「っ」のような小さい文字は前の文字と同じ音符）。右の数字は「文字数/音符数」で、そろうと緑になります。入力した歌詞は自動で保存されます。</p>
+      <div id="lyricRows"></div>
     </details>
     <div id="songResult"></div>
   </details>
@@ -174,6 +196,8 @@
 
 <script src="pitch.js"></script>
 <script src="midi.js"></script>
+<script src="melody.js"></script>
+<script src="store.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
