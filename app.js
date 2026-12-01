@@ -99,6 +99,7 @@
       audio.createMediaStreamSource(stream).connect(analyser);
     }
     running = true;
+    lastT = null;
     ui.start.textContent = '停止';
     ui.start.classList.add('stop');
     ui.hint.style.display = 'none';
@@ -109,9 +110,11 @@
     if (stream) stream.getTracks().forEach((t) => t.stop());
     if (demoOsc) demoOsc.stop();
     stream = null; demoOsc = null;
+    recent.length = 0; current = null;
     ui.start.textContent = 'マイクを開始';
     ui.start.classList.remove('stop');
     showNone();
+    if (stats.all.t > 0) document.getElementById('stats').open = true;
   }
 
   ui.start.onclick = async () => {
@@ -168,6 +171,7 @@
     if (midi !== null) {
       // 直前の値から大きく跳んだら履歴を捨てて新しい音として扱う
       if (recent.length && Math.abs(midi - recent[recent.length - 1]) > 1.5) recent.length = 0;
+      if (recent.length === 0) { segStart = now; maBuf.length = 0; } // 新しい音の出だし
       recent.push(midi);
       if (recent.length > 5) recent.shift();
       current = median(recent);
@@ -177,7 +181,83 @@
       current = null;
     }
     history.push({ t: now, midi: midi === null ? null : current });
+    accumulate(now, midi === null ? null : current);
   }
+
+  // ---- 傾向の集計 ----
+  // 出だし（音が始まってから ONSET_MS まで）はそのままの値で、
+  // 伸ばしている部分はビブラートを均すため直近 200 ms の平均で、最寄りの半音からのずれを測る。
+  const ONSET_MS = 300;
+  let segStart = 0, lastT = null, statsDirty = true;
+  const maBuf = [];
+  const newAcc = () => ({ t: 0, sum: 0, in10: 0, in25: 0 });
+  let stats = { all: newAcc(), onset: newAcc(), sustain: newAcc(), notes: {} };
+  function add(a, c, dt) {
+    a.t += dt; a.sum += c * dt;
+    if (Math.abs(c) <= IN_TUNE) a.in10 += dt;
+    if (Math.abs(c) <= CLOSE) a.in25 += dt;
+  }
+  function accumulate(now, m) {
+    const dt = lastT === null ? 0 : Math.min(50, now - lastT);
+    lastT = now;
+    if (m === null || dt === 0) return;
+    maBuf.push({ t: now, m });
+    while (maBuf.length && maBuf[0].t < now - 200) maBuf.shift();
+    const onset = now - segStart < ONSET_MS;
+    const v = onset ? m : maBuf.reduce((a, p) => a + p.m, 0) / maBuf.length;
+    const n = Math.round(v), c = (v - n) * 100;
+    add(stats.all, c, dt);
+    add(onset ? stats.onset : stats.sustain, c, dt);
+    add(stats.notes[n] || (stats.notes[n] = newAcc()), c, dt);
+    statsDirty = true;
+  }
+
+  const pct = (a, k) => a.t > 0 ? Math.round(a[k] / a.t * 100) + '%' : '–';
+  function meanParts(a) {
+    const m = Math.round(a.sum / a.t);
+    return [(m > 0 ? '+' : '') + m + ' セント', m > 5 ? 'やや高め' : m < -5 ? 'やや低め' : 'ほぼ中央'];
+  }
+  function meanText(a) {
+    if (a.t <= 0) return '–';
+    const [v, t] = meanParts(a);
+    return v + '（' + t + '）';
+  }
+  function renderStats() {
+    if (!statsDirty) return;
+    statsDirty = false;
+    const a = stats.all;
+    $('statsTime').textContent = a.t > 0 ? '（声を出していた時間 ' + (a.t / 1000).toFixed(1) + ' 秒）' : '';
+    $('sIn10').textContent = pct(a, 'in10');
+    $('sIn25').textContent = pct(a, 'in25');
+    if (a.t > 0) { const [v, t] = meanParts(a); $('sMean').innerHTML = v.replace(' セント', '<span class="u">セント</span>') + '<div class="tend">' + t + '</div>'; }
+    else $('sMean').textContent = '–';
+    $('sOnset').textContent = stats.onset.t > 0 ? '±25 セント以内 ' + pct(stats.onset, 'in25') + '\n平均 ' + meanParts(stats.onset)[0] : '–';
+    $('sSustain').textContent = stats.sustain.t > 0 ? '±25 セント以内 ' + pct(stats.sustain, 'in25') + '\n平均 ' + meanParts(stats.sustain)[0] : '–';
+
+    const rows = Object.keys(stats.notes).map(Number).filter((n) => stats.notes[n].t >= 500).sort((x, y) => y - x);
+    const box = $('sNotes');
+    box.innerHTML = '';
+    if (!rows.length) { box.innerHTML = '<div class="empty">0.5 秒以上出した音がまだありません</div>'; return; }
+    for (const n of rows) {
+      const acc = stats.notes[n];
+      const mean = Math.max(-50, Math.min(50, acc.sum / acc.t));
+      const row = document.createElement('div');
+      row.className = 'nrow';
+      const bar = mean >= 0
+        ? 'left:50%;width:' + (mean / 100 * 100) + '%'
+        : 'left:' + (50 + mean / 100 * 100) + '%;width:' + (-mean / 100 * 100) + '%';
+      row.innerHTML = '<span class="nlabel">' + keyLabel(n) + '</span>' +
+        '<span class="ntrack"><span class="ncenter"></span><span class="nbar" style="' + bar + ';background:' + centsColor(mean) + '"></span></span>' +
+        '<span class="nval">' + (mean > 0 ? '+' : '') + Math.round(mean) + '</span>' +
+        '<span class="npct">' + pct(acc, 'in25') + '</span>';
+      box.appendChild(row);
+    }
+  }
+  $('statsReset').onclick = () => {
+    stats = { all: newAcc(), onset: newAcc(), sustain: newAcc(), notes: {} };
+    statsDirty = true; renderStats();
+  };
+  ui.naming.addEventListener('change', () => { statsDirty = true; });
 
   // ---- 表示 ----
   function showNone() {
@@ -297,10 +377,12 @@
     g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(KEY_W - 1, 0, 1, H);
   }
 
+  let lastRender = 0;
   function frame() {
     const now = performance.now();
     if (running) analyse(now);
     showReadout();
+    if (now - lastRender > 500) { lastRender = now; renderStats(); }
 
     // 縦軸の追従：現在の音が中心から離れたら、ゆっくり寄せる
     if (settings.follow && current !== null) {

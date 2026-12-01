@@ -39,6 +39,23 @@
     <div id="hint" class="hint">「マイクを開始」を押して歌ってください。<br>左の鍵盤をタップすると、その音の基準音が鳴ります。</div>
   </section>
 
+  <details class="stats" id="stats">
+    <summary>今回の傾向 <span id="statsTime"></span></summary>
+    <div class="stat-cards">
+      <div class="card"><div class="k">±10 セント内</div><div class="v" id="sIn10">–</div></div>
+      <div class="card"><div class="k">±25 セント内</div><div class="v" id="sIn25">–</div></div>
+      <div class="card"><div class="k">平均のずれ</div><div class="v" id="sMean">–</div></div>
+    </div>
+    <dl class="phase">
+      <dt>出だし（最初の 0.3 秒）</dt><dd id="sOnset">–</dd>
+      <dt>伸ばしている部分</dt><dd id="sSustain">–</dd>
+    </dl>
+    <div class="nhead"><span>音ごとの平均のずれ（左が低め、右が高め）</span><span>±25以内</span></div>
+    <div id="sNotes" class="notes"></div>
+    <p class="stats-note">歌おうとした音ではなく、いちばん近い半音からのずれを測っています。半音以上外れた場合は、隣の音として数えられます。</p>
+    <button id="statsReset" class="sub-btn">記録をリセット</button>
+  </details>
+
   <details class="settings">
     <summary>設定</summary>
     <div class="grid">
