@@ -206,6 +206,7 @@
     accumulate(now, midi === null ? null : current);
     practiceStep(now);
     measureStep(now);
+    songScoreStep(now);
   }
 
   // ---- 傾向の集計 ----
@@ -296,7 +297,7 @@
     if (current === null) { shown = null; showNone(); return; }
     shown = shown === null || Math.abs(current - shown) > 0.7 ? current : shown + (current - shown) * 0.2;
     const n = Math.round(shown);
-    const tg = practiceTarget();
+    const tg = practiceTarget() ?? songGuideNow(shown);
     const c = (shown - (tg === null ? n : tg)) * 100;
     const [main, alt] = names(n);
     const col = centsColor(c);
@@ -363,9 +364,17 @@
       g.beginPath(); g.moveTo(KEY_W, Math.round(y) + .5); g.lineTo(W, Math.round(y) + .5); g.stroke();
     }
 
-    // 時間の目盛（1 秒ごと）
     const plotW = W - KEY_W - 8;
     const sec = settings.window;
+    const tMin = now - sec * 1000;
+    while (history.length && history[0].t < tMin - 500) history.shift();
+    if (songView()) {
+      drawSongLayer(now, plotW);
+      drawKeyboard(lo, hi, ps, curNote, refOn);
+      return;
+    }
+
+    // 時間の目盛（1 秒ごと）
     g.strokeStyle = 'rgba(255,255,255,.04)';
     for (let s = 1; s < sec; s++) {
       const x = KEY_W + plotW - s / sec * plotW;
@@ -373,8 +382,6 @@
     }
 
     // 音高の軌跡（ずれの大きさで色分け）
-    const tMin = now - sec * 1000;
-    while (history.length && history[0].t < tMin - 500) history.shift();
     g.lineWidth = 3; g.lineCap = 'round';
     let prev = null;
     for (const p of history) {
@@ -391,8 +398,11 @@
       g.fillStyle = centsColor((current - Math.round(current)) * 100);
       g.beginPath(); g.arc(KEY_W + plotW, midiToY(current), 6, 0, Math.PI * 2); g.fill();
     }
+    drawKeyboard(lo, hi, ps, curNote, refOn);
+  }
 
-    // 左端の鍵盤
+  // 左端の鍵盤
+  function drawKeyboard(lo, hi, ps, curNote, refOn) {
     g.fillStyle = '#e9ebf2'; g.fillRect(0, 0, KEY_W, H);
     for (let m = lo; m <= hi; m++) {
       const y = midiToY(m);
@@ -654,7 +664,7 @@
   }
 
   // ?demo のときだけ、自動テスト用に内部状態を覗けるようにする
-  if (new URLSearchParams(location.search).has('demo')) window.__pp = { get practice() { return practice; }, get osc() { return demoOsc; }, get toneGain() { return toneGain; } };
+  if (new URLSearchParams(location.search).has('demo')) window.__pp = { get practice() { return practice; }, get osc() { return demoOsc; }, get toneGain() { return toneGain; }, get song() { return song; }, songClock: () => songClock() };
 
   // ---- 声区ごとの音域測定 ----
   const REG_NAME = { chest: '地声', mix: 'ミックス', head: '裏声' };
@@ -753,6 +763,419 @@
   renderRangeRows();
   syncPracticeRange();
 
+  // ---- 曲で練習（ガイドメロディとの照合） ----
+  const sui = {
+    box: $('songBox'), midi: $('midiFile'), sample: $('sampleSong'), track: $('trackSel'), back: $('backFile'),
+    info: $('songInfo'), play: $('songPlay'), pos: $('songPos'), time: $('songTimeTxt'), key: $('songKey'),
+    oct: $('octFree'), tol: $('songTol'), guide: $('guideOn'), guideVol: $('guideVol'), backVol: $('backVol'),
+    offset: $('backOffset'), offsetVal: $('backOffsetVal'), lat: $('latency'), latVal: $('latencyVal'),
+    result: $('songResult'), lyrics: $('songLyrics'),
+  };
+  const SS = Object.assign({ key: 0, octFree: true, tol: 50, guide: true, guideVol: 0.25, backVol: 0.8, backOffset: 0, latency: null },
+    settings.song || {});
+  settings.song = SS;
+
+  let song = null;       // { name, notes:[{midi,start,end,lyric,brk,score}], phrases:[{i0,i1,start,end,text}], duration, backing, parsed }
+  let sp = { playing: false, pos: 0, ctxStart: 0, from: 0, src: null, backGain: null };
+  let guideOsc = null, guideGain = null, lastSongT = null;
+
+  function ensureGuide() {
+    ensureTone();
+    if (guideOsc) return;
+    guideOsc = audio.createOscillator();
+    guideOsc.type = 'triangle';
+    guideGain = audio.createGain();
+    guideGain.gain.value = 0;
+    guideOsc.connect(guideGain).connect(audio.destination);
+    guideOsc.start();
+  }
+
+  const fmt = (s) => { s = Math.max(0, s); return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
+  const latencySec = () => (SS.latency === null ? autoLatency() : SS.latency) / 1000;
+  function autoLatency() {
+    if (!audio || !analyser) return 80;
+    const out = ((audio.baseLatency || 0) + (audio.outputLatency || 0)) * 1000;
+    const win = analyser.fftSize / 2 / audio.sampleRate * 1000;
+    return Math.round((out + win + 20) / 10) * 10;
+  }
+  const songTime = () => sp.playing ? audio.currentTime - sp.ctxStart + sp.from : sp.pos;
+  const songClock = () => songTime() - (sp.playing ? latencySec() : 0); // 歌っている声が対応する曲の時刻
+  const target = (n) => n.midi + SS.key;
+
+  // -- 設定欄 --
+  for (let k = -12; k <= 12; k++) {
+    const o = document.createElement('option');
+    o.value = k; o.textContent = k === 0 ? '原曲' : (k > 0 ? '+' : '') + k;
+    sui.key.appendChild(o);
+  }
+  function syncSongControls() {
+    sui.key.value = SS.key; sui.oct.checked = SS.octFree; sui.tol.value = SS.tol; sui.guide.checked = SS.guide;
+    sui.guideVol.value = SS.guideVol; sui.backVol.value = SS.backVol; sui.offset.value = SS.backOffset;
+    sui.offsetVal.textContent = (SS.backOffset > 0 ? '+' : '') + SS.backOffset + ' ms';
+    const lat = SS.latency === null ? autoLatency() : SS.latency;
+    sui.lat.value = lat;
+    sui.latVal.textContent = lat + ' ms' + (SS.latency === null ? '（自動）' : '');
+  }
+  syncSongControls();
+  const restartIfPlaying = () => { if (sp.playing) { const t = songTime(); songStop(false); songStart(t); } };
+  sui.key.onchange = () => { SS.key = Number(sui.key.value); save(); renderSongInfo(); restartIfPlaying(); };
+  sui.oct.onchange = () => { SS.octFree = sui.oct.checked; save(); };
+  sui.tol.onchange = () => { SS.tol = Number(sui.tol.value); save(); };
+  sui.guide.onchange = () => { SS.guide = sui.guide.checked; save(); restartIfPlaying(); };
+  sui.guideVol.onchange = () => { SS.guideVol = Number(sui.guideVol.value); save(); restartIfPlaying(); };
+  sui.backVol.oninput = () => { SS.backVol = Number(sui.backVol.value); save(); if (sp.backGain) sp.backGain.gain.value = SS.backVol; };
+  sui.offset.oninput = () => { SS.backOffset = Number(sui.offset.value); save(); syncSongControls(); };
+  sui.offset.onchange = restartIfPlaying;
+  sui.lat.oninput = () => { SS.latency = Number(sui.lat.value); save(); syncSongControls(); };
+
+  // -- 読み込み --
+  // フレーズの区切り：休符、歌詞の改行、長く伸ばす音（音の長さの中央値の 1.6 倍以上）の後ろ、16 音ごと
+  function buildPhrases(notes) {
+    const ph = [];
+    const durs = notes.map((n) => n.end - n.start).sort((a, b) => a - b);
+    const longNote = (durs[durs.length >> 1] || 0.5) * 1.6;
+    let i0 = 0;
+    for (let i = 1; i <= notes.length; i++) {
+      const prev = notes[i - 1];
+      const cut = i === notes.length || notes[i].start - prev.end > 0.45 || notes[i].brk ||
+        (prev.end - prev.start >= longNote && i - i0 >= 3) || i - i0 >= 16;
+      if (!cut) continue;
+      const seg = notes.slice(i0, i);
+      ph.push({ i0, i1: i - 1, start: seg[0].start, end: seg[seg.length - 1].end, text: seg.map((n) => n.lyric || '').join('') });
+      i0 = i;
+    }
+    return ph;
+  }
+  function setSong(name, notes, parsed) {
+    if (sp.playing) songStop(false);
+    notes.forEach((n) => { n.score = null; });
+    const backing = song && song.backing;
+    song = { name, notes, phrases: buildPhrases(notes), duration: notes.length ? notes[notes.length - 1].end : 0, backing, parsed };
+    sp.pos = 0;
+    sui.result.innerHTML = '';
+    renderSongInfo();
+    // 曲の音域に合わせて縦軸を寄せる
+    if (notes.length) viewCenter = notes.reduce((a, n) => a + target(n), 0) / notes.length;
+  }
+  function loadTrack(parsed, track) {
+    const notes = Midi.attachLyrics(Midi.toMonophonic(track.notes), parsed.lyrics);
+    setSong(song ? song.name : '', notes, parsed);
+  }
+  sui.midi.onchange = async () => {
+    const f = sui.midi.files[0];
+    if (!f) return;
+    try {
+      const parsed = Midi.parseMidi(await f.arrayBuffer());
+      const usable = parsed.tracks.filter((t) => !t.drums);
+      if (!usable.length) throw new Error('音符の入ったトラックが見つかりません');
+      const guess = Midi.guessMelodyTrack(parsed.tracks);
+      sui.track.innerHTML = '';
+      for (const t of usable) {
+        const o = document.createElement('option');
+        o.value = t.index;
+        o.textContent = (t.name || 'トラック ' + (t.index + 1)) + '（' + t.notes.length + ' 音）';
+        sui.track.appendChild(o);
+      }
+      sui.track.value = guess.index;
+      sui.track.disabled = false;
+      song = song || {};
+      song.name = f.name.replace(/\.[^.]+$/, '');
+      loadTrack(parsed, guess);
+    } catch (e) {
+      alert('MIDI ファイルを読み込めませんでした：' + e.message);
+    }
+  };
+  sui.track.onchange = () => {
+    if (!song || !song.parsed) return;
+    loadTrack(song.parsed, song.parsed.tracks.find((t) => t.index === Number(sui.track.value)));
+  };
+  sui.sample.onclick = () => {
+    // きらきら星（フランス民謡）を階名で歌う。4 分音符 = 0.5 秒
+    const seq = 'C C G G A A G- F F E E D D C- G G F F E E D- G G F F E E D- C C G G A A G- F F E E D D C-';
+    const pcs = { C: 60, D: 62, E: 64, F: 65, G: 67, A: 69 }, name = { 60: 'ド', 62: 'レ', 64: 'ミ', 65: 'ファ', 67: 'ソ', 69: 'ラ' };
+    const notes = [];
+    let t = 1;
+    for (const tok of seq.split(' ')) {
+      const long = tok.endsWith('-'), m = pcs[tok[0]], d = long ? 1 : 0.5;
+      notes.push({ midi: m, start: t, end: t + d - 0.04, lyric: name[m] });
+      t += d;
+    }
+    sui.track.innerHTML = '<option>メロディ</option>';
+    sui.track.disabled = true;
+    song = song || {};
+    song.name = 'きらきら星（サンプル）';
+    setSong(song.name, notes, null);
+  };
+  sui.back.onchange = async () => {
+    const f = sui.back.files[0];
+    if (!f) return;
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      const buf = await audio.decodeAudioData(await f.arrayBuffer());
+      if (sp.playing) songStop(false);
+      song = song || { notes: [], phrases: [], duration: 0 };
+      song.backing = buf;
+      renderSongInfo();
+    } catch (e) {
+      alert('音声ファイルを読み込めませんでした。mp3、m4a、wav などを選んでください。');
+    }
+  };
+
+  function songLength() {
+    if (!song) return 0;
+    return Math.max(song.duration || 0, song.backing ? song.backing.duration + SS.backOffset / 1000 : 0);
+  }
+  function renderSongInfo() {
+    if (!song) { sui.info.textContent = ''; return; }
+    const ns = song.notes || [];
+    const parts = [];
+    if (ns.length) {
+      const lo = Math.min(...ns.map(target)), hi = Math.max(...ns.map(target));
+      parts.push((song.name || '曲') + '：' + ns.length + ' 音、音域 ' + keyLabel(lo) + ' 〜 ' + keyLabel(hi) +
+        (ns.some((n) => n.lyric) ? '、歌詞あり' : '、歌詞なし'));
+    } else parts.push('メロディ（MIDI）が未読み込みです');
+    if (song.backing) parts.push('伴奏 ' + fmt(song.backing.duration) + (SS.key !== 0 ? '（伴奏のキーは変わりません）' : ''));
+    sui.info.textContent = parts.join('　');
+    sui.pos.max = Math.max(1, songLength());
+    updateTimeText();
+  }
+  function updateTimeText() {
+    const t = Math.min(songTime(), songLength());
+    sui.time.textContent = fmt(t) + ' / ' + fmt(songLength());
+    if (document.activeElement !== sui.pos) sui.pos.value = t;
+  }
+
+  // -- 再生 --
+  function songStart(from) {
+    if (!song || !song.notes || (!song.notes.length && !song.backing)) return;
+    ensureGuide();
+    from = Math.max(0, Math.min(from, songLength() - 0.1));
+    const t0 = audio.currentTime + 0.15;
+    sp = { playing: true, ctxStart: t0, from, pos: from, src: null, backGain: null };
+    // ここから先の音符の採点をやり直す
+    for (const n of song.notes) if (n.end > from) n.score = null;
+    if (song.backing) {
+      const src = audio.createBufferSource(), gn = audio.createGain();
+      src.buffer = song.backing;
+      gn.gain.value = SS.backVol;
+      src.connect(gn).connect(audio.destination);
+      const bt = from - SS.backOffset / 1000; // 伴奏を遅らせる設定なら、伴奏の位置は曲の時刻より手前
+      if (bt >= 0) src.start(t0, bt); else src.start(t0 - bt, 0);
+      sp.src = src; sp.backGain = gn;
+    }
+    const gp = guideGain.gain;
+    gp.cancelScheduledValues(0);
+    gp.setValueAtTime(0, audio.currentTime);
+    if (SS.guide) {
+      for (const n of song.notes) {
+        if (n.end <= from) continue;
+        const s = t0 + Math.max(0, n.start - from), e = t0 + (n.end - from);
+        guideOsc.frequency.setValueAtTime(midiToFreq(target(n)), s);
+        gp.setValueAtTime(0, s);
+        gp.linearRampToValueAtTime(SS.guideVol, s + 0.015);
+        gp.setValueAtTime(SS.guideVol, Math.max(s + 0.02, e - 0.03));
+        gp.linearRampToValueAtTime(0, e);
+      }
+    }
+    lastSongT = null;
+    syncSongControls();
+    sui.play.textContent = '停止';
+    sui.play.classList.add('stop');
+    sui.box.classList.add('playing');
+    // グラフが画面外なら見える位置までスクロールする
+    const gr = document.querySelector('.graph-wrap').getBoundingClientRect();
+    if (gr.bottom > window.innerHeight || gr.top < 0) document.querySelector('.graph-wrap').scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }
+  function songStop(showResult) {
+    if (!sp.playing) return;
+    const t = songTime();
+    if (sp.src) { try { sp.src.stop(); } catch (e) { /* 既に止まっている */ } }
+    if (guideGain) { guideGain.gain.cancelScheduledValues(0); guideGain.gain.setValueAtTime(0, audio.currentTime); }
+    sp = { playing: false, pos: Math.min(t, songLength()), ctxStart: 0, from: 0, src: null, backGain: null };
+    sui.play.textContent = '再生';
+    sui.play.classList.remove('stop');
+    sui.box.classList.remove('playing');
+    updateTimeText();
+    if (showResult) renderSongResult();
+  }
+  sui.play.onclick = async () => {
+    if (sp.playing) { songStop(true); return; }
+    if (!song || !song.notes || !song.notes.length) { alert('先にメロディの MIDI ファイルを読み込むか、サンプル曲を選んでください。'); return; }
+    ensureGuide();
+    if (practice) endPractice(false);
+    if (measure) endMeasure();
+    if (!running) { await start(); if (!running) return; }
+    if (sp.pos >= songLength() - 0.2) sp.pos = 0;
+    songStart(sp.pos);
+  };
+  sui.pos.oninput = () => { if (!sp.playing) { sp.pos = Number(sui.pos.value); updateTimeText(); } };
+  sui.pos.onchange = () => { if (sp.playing) { songStop(false); songStart(Number(sui.pos.value)); } };
+
+  /** 歌った時刻 t に鳴っているはずの音符の番号（なければ -1） */
+  function noteAt(t) {
+    const ns = song.notes;
+    let lo = 0, hi = ns.length - 1, ans = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (ns[mid].start <= t) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+    return ans >= 0 && t < ns[ans].end ? ans : -1;
+  }
+  /** 目標との差（半音）。オクターブ違いを許すなら最も近いオクターブに折り返す */
+  function diffTo(m, n) {
+    let d = m - target(n);
+    if (SS.octFree) d -= 12 * Math.round(d / 12);
+    return d;
+  }
+
+  /** 曲の再生中に、今歌うべき音（オクターブ違いを許すなら m に近いオクターブ）。なければ null */
+  function songGuideNow(m) {
+    if (!sp.playing || !song || !song.notes.length) return null;
+    const i = noteAt(songClock());
+    if (i < 0) return null;
+    return m - diffTo(m, song.notes[i]);
+  }
+
+  function songScoreStep(now) {
+    if (!sp.playing || !song || !song.notes.length) return;
+    const t = songClock();
+    const dt = lastSongT === null ? 0 : Math.max(0, Math.min(0.05, t - lastSongT));
+    lastSongT = t;
+    const h = history[history.length - 1];
+    const i = noteAt(t);
+    if (i < 0) { if (h) h.song = { midi: h.midi, hit: null }; return; }
+    const n = song.notes[i];
+    const sc = n.score || (n.score = { total: 0, voiced: 0, hit: 0, near: 0, sum: 0 });
+    sc.total += dt;
+    if (current === null) return;
+    const d = diffTo(current, n), c = d * 100;
+    sc.voiced += dt;
+    const hit = Math.abs(c) <= SS.tol;
+    if (hit) sc.hit += dt;
+    if (Math.abs(c) <= 100) { sc.near += dt; sc.sum += c * dt; }
+    if (h) h.song = { midi: target(n) + d, hit };   // 軌跡はガイドと同じオクターブに寄せて描く
+  }
+
+  function songTick() {
+    if (!sp.playing) return;
+    updateTimeText();
+    renderLyrics();
+    if (songTime() > songLength() + 0.5) songStop(true);
+  }
+
+  function renderLyrics() {
+    if (!song || !song.phrases.length || !song.notes.some((n) => n.lyric)) { sui.lyrics.innerHTML = ''; return; }
+    const t = songClock();
+    let k = song.phrases.findIndex((p) => t < p.end + 0.3);
+    if (k < 0) { sui.lyrics.innerHTML = ''; return; }
+    const ph = song.phrases[k], next = song.phrases[k + 1];
+    let html = '<div class="lnow">';
+    for (let i = ph.i0; i <= ph.i1; i++) {
+      const n = song.notes[i];
+      if (!n.lyric) continue;
+      html += '<span class="' + (t >= n.start ? 'sung' : '') + '">' + escapeHtml(n.lyric) + '</span>';
+    }
+    html += '</div><div class="lnext">' + (next ? escapeHtml(next.text) : '') + '</div>';
+    if (html !== sui.lyrics.dataset.last) { sui.lyrics.innerHTML = html; sui.lyrics.dataset.last = html; }
+  }
+  const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  // -- 結果 --
+  function sumScores(ns) {
+    const s = { total: 0, voiced: 0, hit: 0, near: 0, sum: 0 };
+    for (const n of ns) if (n.score) for (const k in s) s[k] += n.score[k];
+    return s;
+  }
+  function renderSongResult() {
+    const scored = song.notes.filter((n) => n.score && n.score.total > 0.05);
+    if (!scored.length) { sui.result.innerHTML = ''; return; }
+    const s = sumScores(scored);
+    const acc = Math.round(s.hit / s.total * 100), vo = Math.round(s.voiced / s.total * 100);
+    const dev = s.near > 0 ? Math.round(s.sum / s.near) : 0;
+    let html = '<div class="stat-cards">' +
+      '<div class="card"><div class="k">音程正確率</div><div class="v">' + acc + '%</div></div>' +
+      '<div class="card"><div class="k">声を出せていた割合</div><div class="v">' + vo + '%</div></div>' +
+      '<div class="card"><div class="k">平均のずれ</div><div class="v">' + (dev > 0 ? '+' : '') + dev + '<span class="u">セント</span>' +
+      '<div class="tend">' + (dev > 5 ? 'やや高め' : dev < -5 ? 'やや低め' : 'ほぼ中央') + '</div></div></div></div>';
+    html += '<p class="punit">音程正確率は、ガイドの音符がある時間のうち、目標の ±' + SS.tol + ' セント以内で歌えていた時間の割合です（声を出していない時間は不正解として数えます）。</p>';
+    html += '<div class="nhead"><span>フレーズごとの音程正確率（押すとその少し前から再生）</span></div><div class="phrases">';
+    song.phrases.forEach((ph, k) => {
+      const ns = song.notes.slice(ph.i0, ph.i1 + 1).filter((n) => n.score && n.score.total > 0.05);
+      if (!ns.length) return;
+      const q = sumScores(ns), a = q.hit / q.total, d = q.near > 0 ? q.sum / q.near : 0;
+      const col = a >= 0.7 ? 'var(--good)' : a >= 0.4 ? 'var(--ok)' : 'var(--bad)';
+      html += '<button class="phrase" data-k="' + k + '"><span class="ptime">' + fmt(ph.start) + '</span>' +
+        '<span class="ptext">' + escapeHtml(ph.text || '（歌詞なし）') + '</span>' +
+        '<span class="pacc" style="color:' + col + '">' + Math.round(a * 100) + '%</span>' +
+        '<span class="pdev">' + (Math.round(d) > 0 ? '+' : '') + Math.round(d) + '</span></button>';
+    });
+    html += '</div>';
+    sui.result.innerHTML = html;
+    sui.result.querySelectorAll('.phrase').forEach((b) => {
+      b.onclick = async () => {
+        const ph = song.phrases[Number(b.dataset.k)];
+        if (sp.playing) songStop(false);
+        if (!running) { await start(); if (!running) return; }
+        songStart(Math.max(0, ph.start - 1.5));
+      };
+    });
+  }
+
+  // -- グラフ（曲モード） --
+  const NOW_RATIO = 0.35; // 現在時刻の縦線を、左端から何割の位置に置くか
+  function songView() { return !!(song && song.notes && song.notes.length && (sp.playing || sp.pos > 0 || sui.box.open)); }
+  function songFollow() {
+    if (!song || !song.notes.length) return;
+    const t = songClock(), sec = settings.window;
+    const vis = song.notes.filter((n) => n.end > t - sec * NOW_RATIO && n.start < t + sec * (1 - NOW_RATIO));
+    if (!vis.length) return;
+    const mid = (Math.min(...vis.map(target)) + Math.max(...vis.map(target))) / 2;
+    viewCenter += (mid - viewCenter) * 0.06;
+  }
+  function drawSongLayer(now, plotW) {
+    const sec = settings.window, pps = plotW / sec, t = songClock();
+    const nowX = KEY_W + plotW * NOW_RATIO, ps = pxPerSemi();
+    // ガイドの音符
+    for (const n of song.notes) {
+      const x0 = nowX + (n.start - t) * pps, x1 = nowX + (n.end - t) * pps;
+      if (x1 < KEY_W || x0 > W) continue;
+      const y = midiToY(target(n)), h = Math.max(4, ps * 0.62);
+      let fill = 'rgba(255,255,255,.16)';
+      if (n.score && n.end < t) {
+        const a = n.score.total > 0 ? n.score.hit / n.score.total : 0;
+        fill = a >= 0.7 ? 'rgba(61,220,151,.45)' : a >= 0.4 ? 'rgba(245,196,81,.45)' : 'rgba(255,107,107,.40)';
+      } else if (n.start <= t && t < n.end) fill = 'rgba(255,255,255,.32)';
+      g.fillStyle = fill;
+      roundRect(Math.max(KEY_W, x0), y - h / 2, Math.min(W, x1) - Math.max(KEY_W, x0), h, Math.min(4, h / 2));
+      if (n.lyric && x0 >= KEY_W - 2) {
+        g.fillStyle = 'rgba(232,234,242,.85)'; g.font = '12px system-ui, sans-serif';
+        g.textAlign = 'left'; g.textBaseline = 'top';
+        g.fillText(n.lyric, x0 + 1, y + h / 2 + 2);
+      }
+    }
+    // 現在時刻の線
+    g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(Math.round(nowX) + .5, 0); g.lineTo(Math.round(nowX) + .5, H); g.stroke();
+    // 自分の声の軌跡（ガイドに当たっていれば緑、外れていれば赤）
+    g.lineWidth = 3; g.lineCap = 'round';
+    let prev = null;
+    for (const p of history) {
+      const x = nowX - (now - p.t) / 1000 * pps;
+      if (x < KEY_W || p.midi === null) { prev = null; continue; }
+      const m = p.song ? p.song.midi : p.midi;
+      const y = midiToY(m);
+      if (prev && Math.abs(m - prev.m) < 1.2 && p.t - prev.t < 150) {
+        g.strokeStyle = !p.song || p.song.hit === null ? 'rgba(160,170,200,.8)' : p.song.hit ? '#3ddc97' : '#ff6b6b';
+        g.beginPath(); g.moveTo(prev.x, prev.y); g.lineTo(x, y); g.stroke();
+      }
+      prev = { x, y, m, t: p.t };
+    }
+  }
+  function roundRect(x, y, w, h, r) {
+    if (w <= 0) return;
+    g.beginPath();
+    g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); g.fill();
+  }
+  sui.box.addEventListener('toggle', () => { if (sui.box.open) renderSongInfo(); });
+
   let lastRender = 0;
   function frame() {
     const now = performance.now();
@@ -762,8 +1185,11 @@
 
     // 縦軸の追従：現在の音が中心から離れたら、ゆっくり寄せる
     practiceTick(now);
+    songTick();
     const tgt = practiceTarget(true);
-    if (settings.follow && tgt !== null) {
+    if (settings.follow && songView()) {
+      songFollow();
+    } else if (settings.follow && tgt !== null) {
       viewCenter += (tgt - viewCenter) * 0.1;
     } else if (settings.follow && current !== null) {
       const margin = settings.span * 0.25;
