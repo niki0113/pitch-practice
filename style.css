@@ -123,6 +123,23 @@ canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%
 .noref { display: block; font-size: 10px; color: var(--muted); }
 .punit { font-size: 11px; color: var(--muted); margin: 6px 0 0; }
 
+.prow2 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.prow2 label { display: flex; align-items: center; gap: 6px; }
+.prow2 select { background: #121520; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font-size: 13px; }
+.prange { color: var(--text); font-variant-numeric: tabular-nums; }
+.range { background: var(--panel); border-radius: 14px; padding: 8px 16px; }
+.range summary { cursor: pointer; color: var(--muted); font-size: 14px; padding: 4px 0; }
+.rdesc { font-size: 12px; color: var(--muted); line-height: 1.7; margin: 6px 0 10px; }
+.rrow { display: grid; grid-template-columns: 64px 1fr auto; grid-template-rows: auto auto; gap: 4px 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.rrow.live .rname { color: var(--good); }
+.rrow .sub-btn { margin: 0; }
+.rtext { font-variant-numeric: tabular-nums; }
+.rtrack { grid-column: 1 / -1; position: relative; height: 8px; background: #121520; border-radius: 4px; overflow: hidden; }
+.rbar { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 4px; }
+.rrow.live .rbar { background: var(--good); }
+.mstatus { font-size: 13px; padding: 6px 0; }
+.mstatus:empty { display: none; }
+
 footer { display: flex; justify-content: space-between; gap: 12px; padding: 6px 16px 10px; font-size: 12px; color: var(--muted); }
 footer a { color: var(--muted); }
 

@@ -43,6 +43,18 @@
       </select>
       <button id="pStart" class="primary">練習を始める</button>
     </div>
+    <div class="prow2">
+      <label>声区
+        <select id="pReg">
+          <option value="custom">設定の音域</option>
+          <option value="chest">地声</option>
+          <option value="mix">ミックス</option>
+          <option value="head">裏声</option>
+        </select>
+      </label>
+      <span id="pRange" class="prange"></span>
+      <label class="check"><input id="refAll" type="checkbox"> すべての音で基準音</label>
+    </div>
     <div id="pDesc" class="pdesc"></div>
     <div id="pStatus" class="pstatus"></div>
     <button id="pReplay" class="sub-btn">基準音をもう一度</button>
@@ -53,6 +65,13 @@
     <canvas id="graph"></canvas>
     <div id="hint" class="hint">「マイクを開始」を押して歌ってください。<br>左の鍵盤をタップすると、その音の基準音が鳴ります。</div>
   </section>
+
+  <details class="range" id="rangeBox">
+    <summary>音域測定</summary>
+    <p class="rdesc">測る声区を選んで「測る」を押し、その声区で出しやすい低い音から、ドレミと一音ずつ上がってください。高い音が出なくなったら、同じように下へ降りて、低い音が出なくなるまで歌います。0.4 秒以上安定して出せた音が、音域として記録されます。終わったら「終了」を押してください。</p>
+    <div id="rangeRows"></div>
+    <div id="mStatus" class="mstatus"></div>
+  </details>
 
   <details class="stats" id="stats">
     <summary>今回の傾向 <span id="statsTime"></span></summary>

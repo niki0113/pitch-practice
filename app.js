@@ -18,7 +18,7 @@
   const g = ui.canvas.getContext('2d');
 
   // ---- 設定（localStorage に保存。使えない環境では既定値のまま） ----
-  const settings = { naming: 'ja', a4: 440, gate: -50, span: 20, window: 8, follow: true, pType: 'long', rangeLo: 57, rangeHi: 69, hold: 2 };
+  const settings = { naming: 'ja', a4: 440, gate: -50, span: 20, window: 8, follow: true, pType: 'long', rangeLo: 57, rangeHi: 69, hold: 2, refAll: false, pReg: 'custom', ranges: {} };
   try { Object.assign(settings, JSON.parse(localStorage.getItem('pitch-practice') || '{}')); } catch (e) { /* 無視 */ }
   function save() { try { localStorage.setItem('pitch-practice', JSON.stringify(settings)); } catch (e) { /* 無視 */ } }
   ui.naming.value = settings.naming; ui.a4.value = settings.a4; ui.gate.value = settings.gate;
@@ -71,6 +71,7 @@
 
   async function start() {
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    ensureTone(); // ボタン操作の中で音の出口を作っておく（iPhone では操作外で作った音が鳴らないことがある）
     await audio.resume();
     analyser = audio.createAnalyser();
     analyser.fftSize = audio.sampleRate > 50000 ? 4096 : 2048;
@@ -128,20 +129,33 @@
 
   // ---- 基準音（鍵盤タップ） ----
   let refTone = null; // { midi, until }
-  function playRef(midi) {
+  // 基準音は、鳴らし続けている発振器の音量を上げ下げして出す。
+  // 毎回新しい発振器を作る方式だと、iPhone の Safari ではボタン操作の外（自動で次の音へ進んだとき）に鳴らないことがある。
+  let toneOsc = null, toneGain = null;
+  function ensureTone() {
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    audio.resume();
-    const t = audio.currentTime, dur = 1.2;
-    const osc = audio.createOscillator(), amp = audio.createGain();
-    osc.type = 'triangle';
-    osc.frequency.value = midiToFreq(midi);
-    amp.gain.setValueAtTime(0, t);
-    amp.gain.linearRampToValueAtTime(0.25, t + 0.02);
-    amp.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    osc.connect(amp).connect(audio.destination);
-    osc.start(t); osc.stop(t + dur);
+    if (toneOsc) return;
+    toneOsc = audio.createOscillator();
+    toneOsc.type = 'triangle';
+    toneGain = audio.createGain();
+    toneGain.gain.value = 0;
+    toneOsc.connect(toneGain).connect(audio.destination);
+    toneOsc.start();
+  }
+  function playRef(midi) {
+    ensureTone();
+    if (audio.state !== 'running') audio.resume();
+    const t = audio.currentTime, dur = 1.2, gn = toneGain.gain;
+    toneOsc.frequency.setValueAtTime(midiToFreq(midi), t);
+    gn.cancelScheduledValues(t);
+    gn.setValueAtTime(0, t);
+    gn.linearRampToValueAtTime(0.3, t + 0.02);
+    gn.setValueAtTime(0.3, t + dur - 0.25);
+    gn.linearRampToValueAtTime(0, t + dur);
     refTone = { midi, until: performance.now() + dur * 1000 };
   }
+  // 画面に触れるたびに、止まっていた音声処理を再開する
+  document.addEventListener('pointerdown', () => { if (audio && audio.state !== 'running') audio.resume(); }, true);
   ui.canvas.addEventListener('pointerdown', (ev) => {
     const r = ui.canvas.getBoundingClientRect();
     if (ev.clientX - r.left > KEY_W) return;
@@ -191,6 +205,7 @@
     history.push({ t: now, midi: midi === null ? null : current });
     accumulate(now, midi === null ? null : current);
     practiceStep(now);
+    measureStep(now);
   }
 
   // ---- 傾向の集計 ----
@@ -440,8 +455,12 @@
   pui.hi.onchange = () => { settings.rangeHi = Number(pui.hi.value); save(); };
 
   const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+  function practiceRange() {
+    const r = settings.pReg !== 'custom' && settings.ranges[settings.pReg];
+    return r ? r : [settings.rangeLo, settings.rangeHi];
+  }
   function buildTargets(type) {
-    const lo = settings.rangeLo, hi = settings.rangeHi, t = [];
+    const [lo, hi] = practiceRange(), t = [];
     if (type === 'long') {
       let prev = null;
       for (let i = 0; i < 5; i++) {
@@ -456,11 +475,11 @@
         const s = iv[rnd(0, iv.length - 1)], up = Math.random() < 0.5;
         const base = up ? rnd(lo, hi - s) : rnd(lo + s, hi);
         t.push({ midi: base, ref: true });
-        t.push({ midi: up ? base + s : base - s, ref: false, label: INTERVAL_NAME[s] + (up ? '上' : '下') });
+        t.push({ midi: up ? base + s : base - s, ref: settings.refAll, label: INTERVAL_NAME[s] + (up ? '上' : '下') });
       }
     } else {
       const base = rnd(lo, hi - 7);
-      [0, 2, 4, 5, 7, 5, 4, 2, 0].forEach((o, i) => t.push({ midi: base + o, ref: i === 0 }));
+      [0, 2, 4, 5, 7, 5, 4, 2, 0].forEach((o, i) => t.push({ midi: base + o, ref: i === 0 || settings.refAll }));
     }
     return t;
   }
@@ -473,10 +492,13 @@
   }
 
   async function startPractice() {
-    if (settings.rangeHi - settings.rangeLo < 7) {
-      alert('練習の音域は、設定で上限と下限を 7 半音以上あけてください。');
+    const [lo, hi] = practiceRange(), need = { long: 1, interval: 4, scale: 7 }[settings.pType];
+    if (hi - lo < need) {
+      alert('この練習には ' + need + ' 半音以上の音域が必要です（今は ' + keyLabel(lo) + ' から ' + keyLabel(hi) + '）。' +
+        '声区か練習の種類を変えるか、設定の音域を広げてください。');
       return;
     }
+    if (measure) endMeasure();
     if (!running) { await start(); if (!running) return; }
     practice = { type: settings.pType, targets: buildTargets(settings.pType), idx: 0, results: [], attempt: null };
     pui.start.textContent = 'やめる';
@@ -572,7 +594,8 @@
     else {
       const what = t.ref ? '' : (t.label ? '（' + t.label + '、基準音なし）' : '（基準音なし）');
       const prog = p.attempt ? Math.min(1, p.attempt.voiced / (settings.hold * 1000)) : 0;
-      html = head + '<b>' + keyLabel(t.midi) + '</b>' + what + ' を ' + settings.hold + ' 秒伸ばしてください' +
+      const reg = settings.pReg !== 'custom' && settings.ranges[settings.pReg] ? REG_NAME[settings.pReg] + 'で' : '';
+      html = head + '<b>' + keyLabel(t.midi) + '</b>' + what + ' を' + reg + ' ' + settings.hold + ' 秒伸ばしてください' +
         '<div class="pbar"><div style="width:' + Math.round(prog * 100) + '%"></div></div>';
     }
     if (html !== lastStatus) { pui.status.innerHTML = html; lastStatus = html; }
@@ -611,7 +634,96 @@
   }
 
   // ?demo のときだけ、自動テスト用に内部状態を覗けるようにする
-  if (new URLSearchParams(location.search).has('demo')) window.__pp = { get practice() { return practice; }, get osc() { return demoOsc; } };
+  if (new URLSearchParams(location.search).has('demo')) window.__pp = { get practice() { return practice; }, get osc() { return demoOsc; }, get toneGain() { return toneGain; } };
+
+  // ---- 声区ごとの音域測定 ----
+  const REG_NAME = { chest: '地声', mix: 'ミックス', head: '裏声' };
+  const HOLD_MEASURE = 400;  // この長さ安定して出せた音を「出せた」とみなす [ms]
+  const pReg = $('pReg'), refAll = $('refAll');
+  let measure = null;        // { reg, note, since, got: Set }
+
+  function syncPracticeRange() {
+    for (const o of pReg.options) {
+      if (o.value === 'custom') continue;
+      const r = settings.ranges[o.value];
+      o.disabled = !r;
+      o.textContent = REG_NAME[o.value] + (r ? '' : '（未測定）');
+    }
+    if (settings.pReg !== 'custom' && !settings.ranges[settings.pReg]) settings.pReg = 'custom';
+    pReg.value = settings.pReg;
+    const [lo, hi] = practiceRange();
+    $('pRange').textContent = keyLabel(lo) + ' 〜 ' + keyLabel(hi);
+  }
+  pReg.onchange = () => { settings.pReg = pReg.value; save(); syncPracticeRange(); };
+  refAll.checked = settings.refAll;
+  refAll.onchange = () => { settings.refAll = refAll.checked; save(); };
+  pui.lo.addEventListener('change', syncPracticeRange);
+  pui.hi.addEventListener('change', syncPracticeRange);
+  ui.naming.addEventListener('change', () => { syncPracticeRange(); renderRangeRows(); });
+
+  const TRACK_LO = 36, TRACK_HI = 88; // 音域の棒の左端と右端（C2 から E6）
+  function renderRangeRows() {
+    const box = $('rangeRows');
+    box.innerHTML = '';
+    for (const reg of ['chest', 'mix', 'head']) {
+      const live = measure && measure.reg === reg;
+      let r = settings.ranges[reg];
+      if (live) r = measure.got.size ? [Math.min(...measure.got), Math.max(...measure.got)] : null;
+      const row = document.createElement('div');
+      row.className = 'rrow' + (live ? ' live' : '');
+      const span = TRACK_HI - TRACK_LO;
+      const bar = r ? '<span class="rbar" style="left:' + ((r[0] - TRACK_LO) / span * 100) + '%;width:' +
+        (Math.max(0.6, (r[1] - r[0] + 1) / span * 100)) + '%"></span>' : '';
+      row.innerHTML = '<span class="rname">' + REG_NAME[reg] + '</span>' +
+        '<span class="rtext">' + (r ? keyLabel(r[0]) + ' 〜 ' + keyLabel(r[1]) + '（' + (r[1] - r[0]) + ' 半音）' : (live ? '測定中' : '未測定')) + '</span>' +
+        '<button class="sub-btn" data-reg="' + reg + '">' + (live ? '終了' : '測る') + '</button>' +
+        '<span class="rtrack">' + bar + '</span>';
+      box.appendChild(row);
+    }
+    box.querySelectorAll('button').forEach((b) => {
+      b.onclick = async () => {
+        const reg = b.dataset.reg;
+        if (measure && measure.reg === reg) { endMeasure(); return; }
+        if (measure) endMeasure();
+        await startMeasure(reg);
+      };
+    });
+  }
+
+  async function startMeasure(reg) {
+    if (practice) endPractice(false);
+    if (!running) { await start(); if (!running) return; }
+    measure = { reg, note: null, since: 0, got: new Set() };
+    $('mStatus').textContent = REG_NAME[reg] + 'で、低い音から一音ずつ上がってください。';
+    renderRangeRows();
+  }
+  function endMeasure() {
+    const m = measure;
+    measure = null;
+    if (m && m.got.size) {
+      settings.ranges[m.reg] = [Math.min(...m.got), Math.max(...m.got)];
+      save();
+      $('mStatus').textContent = REG_NAME[m.reg] + 'の音域を記録しました。練習欄の「声区」で選ぶと、この音域で出題されます。';
+    } else if (m) {
+      $('mStatus').textContent = '安定して出せた音がなかったため、記録していません。';
+    }
+    renderRangeRows();
+    syncPracticeRange();
+  }
+
+  function measureStep(now) {
+    if (!measure) return;
+    if (current === null) { measure.note = null; return; }
+    const n = Math.round(current);
+    if (n !== measure.note) { measure.note = n; measure.since = now; return; }
+    if (now - measure.since >= HOLD_MEASURE && !measure.got.has(n)) {
+      measure.got.add(n);
+      renderRangeRows();
+    }
+  }
+
+  renderRangeRows();
+  syncPracticeRange();
 
   let lastRender = 0;
   function frame() {
