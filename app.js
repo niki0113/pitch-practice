@@ -18,7 +18,7 @@
   const g = ui.canvas.getContext('2d');
 
   // ---- 設定（localStorage に保存。使えない環境では既定値のまま） ----
-  const settings = { naming: 'ja', a4: 440, gate: -50, span: 20, window: 8, follow: true };
+  const settings = { naming: 'ja', a4: 440, gate: -50, span: 20, window: 8, follow: true, pType: 'long', rangeLo: 57, rangeHi: 69, hold: 2 };
   try { Object.assign(settings, JSON.parse(localStorage.getItem('pitch-practice') || '{}')); } catch (e) { /* 無視 */ }
   function save() { try { localStorage.setItem('pitch-practice', JSON.stringify(settings)); } catch (e) { /* 無視 */ } }
   ui.naming.value = settings.naming; ui.a4.value = settings.a4; ui.gate.value = settings.gate;
@@ -111,6 +111,7 @@
     if (demoOsc) demoOsc.stop();
     stream = null; demoOsc = null;
     recent.length = 0; current = null;
+    if (practice) endPractice(false);
     ui.start.textContent = 'マイクを開始';
     ui.start.classList.remove('stop');
     showNone();
@@ -162,6 +163,13 @@
     const db = Pitch.rmsDb(buf);
     ui.levelFill.style.width = Math.max(0, Math.min(100, (db + 80) / 80 * 100)) + '%';
 
+    if (practice && practice.phase === 'listen') {
+      // 基準音をマイクが拾わないよう、鳴っているあいだは解析しない
+      recent.length = 0; current = null; lastT = now;
+      history.push({ t: now, midi: null });
+      return;
+    }
+
     let midi = null;
     if (db > settings.gate) {
       const r = Pitch.detectPitchYIN(buf, audio.sampleRate, { minFreq: 60, maxFreq: 1500, threshold: 0.12 });
@@ -182,6 +190,7 @@
     }
     history.push({ t: now, midi: midi === null ? null : current });
     accumulate(now, midi === null ? null : current);
+    practiceStep(now);
   }
 
   // ---- 傾向の集計 ----
@@ -272,7 +281,8 @@
     if (current === null) { shown = null; showNone(); return; }
     shown = shown === null || Math.abs(current - shown) > 0.7 ? current : shown + (current - shown) * 0.2;
     const n = Math.round(shown);
-    const c = (shown - n) * 100;
+    const tg = practiceTarget();
+    const c = (shown - (tg === null ? n : tg)) * 100;
     const [main, alt] = names(n);
     const col = centsColor(c);
     ui.note.textContent = main;
@@ -283,6 +293,12 @@
     ui.needle.style.left = (50 + Math.max(-50, Math.min(50, c))) + '%';
     ui.needle.style.background = col;
     const r = Math.round(c);
+    if (Math.abs(r) > 50) {
+      const semi = Math.round(Math.abs(c) / 100);
+      ui.cents.textContent = '目標より約 ' + semi + ' 半音' + (r > 0 ? '高い' : '低い');
+      ui.cents.style.color = col;
+      return;
+    }
     ui.cents.textContent = Math.abs(r) <= IN_TUNE ? (r === 0 ? '±0' : (r > 0 ? '+' : '') + r) + ' セント　ぴったり'
       : (r > 0 ? '+' + r + ' セント　少し高い' : r + ' セント　少し低い');
     ui.cents.style.color = col;
@@ -310,6 +326,7 @@
     const lo = Math.floor(yToMidi(H)) - 1, hi = Math.ceil(yToMidi(0)) + 1;
     const curNote = current === null ? null : Math.round(current);
     const refOn = refTone && now < refTone.until;
+    const tgt = practiceTarget(true);
 
     // 音名ごとの帯と中心線
     for (let m = lo; m <= hi; m++) {
@@ -317,6 +334,14 @@
       if (BLACK[pc(m)]) { g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(KEY_W, y - ps / 2, W - KEY_W, ps); }
       if (m === curNote || (refOn && m === refTone.midi)) {
         g.fillStyle = 'rgba(106,168,255,.10)'; g.fillRect(KEY_W, y - ps / 2, W - KEY_W, ps);
+      }
+      if (m === tgt) {
+        g.fillStyle = 'rgba(61,220,151,.16)'; g.fillRect(KEY_W, y - ps / 2, W - KEY_W, ps);
+        g.strokeStyle = 'rgba(61,220,151,.55)'; g.lineWidth = 1;
+        g.strokeRect(KEY_W + .5, Math.round(y - ps / 2) + .5, W - KEY_W - 1, Math.round(ps));
+        g.fillStyle = 'rgba(61,220,151,.9)'; g.font = '600 11px system-ui, sans-serif';
+        g.textAlign = 'left'; g.textBaseline = 'bottom';
+        g.fillText('目標', KEY_W + 6, y - ps / 2 - 2);
       }
       g.strokeStyle = pc(m) === 0 ? 'rgba(255,255,255,.22)' : 'rgba(255,255,255,.07)';
       g.lineWidth = 1;
@@ -377,6 +402,217 @@
     g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(KEY_W - 1, 0, 1, H);
   }
 
+  // ---- 出題練習 ----
+  const INTERVAL_NAME = { 4: '長3度', 5: '完全4度', 7: '完全5度', 12: 'オクターブ' };
+  const pui = {
+    box: document.querySelector('.practice'), type: $('pType'), start: $('pStart'), status: $('pStatus'),
+    result: $('pResult'), lo: $('rangeLo'), hi: $('rangeHi'), hold: $('hold'),
+  };
+  let practice = null;   // { type, targets, idx, phase: 'listen'|'sing'|'gap', phaseUntil, attempt, results }
+  let lastStatus = '';
+
+  function populateRange() {
+    for (const [sel, key] of [[pui.lo, 'rangeLo'], [pui.hi, 'rangeHi']]) {
+      sel.innerHTML = '';
+      for (let m = 40; m <= 84; m++) {
+        const o = document.createElement('option');
+        o.value = m;
+        o.textContent = settings.naming === 'en' ? keyLabel(m) : keyLabel(m) + '（' + NOTE_EN[pc(m)] + octave(m) + '）';
+        sel.appendChild(o);
+      }
+      sel.value = settings[key];
+    }
+  }
+  populateRange();
+  ui.naming.addEventListener('change', populateRange);
+  pui.type.value = settings.pType;
+  pui.hold.value = String(settings.hold);
+  const DESC = {
+    long: '基準音を聞いてから、同じ音を伸ばします。5 音。',
+    interval: '1 音目は基準音のあと、2 音目は基準音なしで、3 度、4 度、5 度、オクターブ上か下へ跳びます。5 組。',
+    scale: '最初の音だけ基準音を聞き、ドレミファソファミレドを上り下りします。最後にどれだけずれたかが分かります。',
+  };
+  const showDesc = () => { $('pDesc').textContent = DESC[pui.type.value]; };
+  showDesc();
+  pui.type.onchange = () => { settings.pType = pui.type.value; save(); showDesc(); };
+  pui.hold.onchange = () => { settings.hold = Number(pui.hold.value); save(); };
+  pui.lo.onchange = () => { settings.rangeLo = Number(pui.lo.value); save(); };
+  pui.hi.onchange = () => { settings.rangeHi = Number(pui.hi.value); save(); };
+
+  const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+  function buildTargets(type) {
+    const lo = settings.rangeLo, hi = settings.rangeHi, t = [];
+    if (type === 'long') {
+      let prev = null;
+      for (let i = 0; i < 5; i++) {
+        let m;
+        do { m = rnd(lo, hi); } while (m === prev);
+        prev = m;
+        t.push({ midi: m, ref: true });
+      }
+    } else if (type === 'interval') {
+      const iv = [4, 5, 7, 12].filter((s) => s <= hi - lo);
+      for (let i = 0; i < 5; i++) {
+        const s = iv[rnd(0, iv.length - 1)], up = Math.random() < 0.5;
+        const base = up ? rnd(lo, hi - s) : rnd(lo + s, hi);
+        t.push({ midi: base, ref: true });
+        t.push({ midi: up ? base + s : base - s, ref: false, label: INTERVAL_NAME[s] + (up ? '上' : '下') });
+      }
+    } else {
+      const base = rnd(lo, hi - 7);
+      [0, 2, 4, 5, 7, 5, 4, 2, 0].forEach((o, i) => t.push({ midi: base + o, ref: i === 0 }));
+    }
+    return t;
+  }
+
+  /** 練習中の目標音（midi）。withListen が真なら基準音を聞いている間も返す */
+  function practiceTarget(withListen) {
+    if (!practice || practice.idx >= practice.targets.length) return null;
+    if (practice.phase === 'sing' || (withListen && practice.phase === 'listen')) return practice.targets[practice.idx].midi;
+    return null;
+  }
+
+  async function startPractice() {
+    if (settings.rangeHi - settings.rangeLo < 7) {
+      alert('練習の音域は、設定で上限と下限を 7 半音以上あけてください。');
+      return;
+    }
+    if (!running) { await start(); if (!running) return; }
+    practice = { type: settings.pType, targets: buildTargets(settings.pType), idx: 0, results: [], attempt: null };
+    pui.start.textContent = 'やめる';
+    pui.start.classList.add('stop');
+    pui.box.classList.add('active');
+    pui.result.innerHTML = '';
+    beginTarget(performance.now());
+  }
+  function endPractice(completed) {
+    const p = practice;
+    practice = null;
+    pui.start.textContent = '練習を始める';
+    pui.start.classList.remove('stop');
+    pui.box.classList.remove('active');
+    lastStatus = '';
+    pui.status.textContent = completed ? 'おつかれさまでした。結果は下のとおりです。' : '';
+    if (p && p.results.length) renderPracticeResult(p, completed);
+  }
+  pui.start.onclick = async () => {
+    try { practice ? endPractice(false) : await startPractice(); }
+    catch (e) { console.error(e); alert('練習を開始できませんでした：' + e.message); }
+  };
+  $('pReplay').onclick = () => {
+    const t = practice && practice.targets[practice.idx];
+    if (!t) return;
+    playRef(t.midi);
+    practice.phase = 'listen';
+    practice.phaseUntil = performance.now() + 1400;
+    practice.attempt = null;
+  };
+
+  function beginTarget(now) {
+    const t = practice.targets[practice.idx];
+    practice.attempt = null;
+    if (t.ref) { playRef(t.midi); practice.phase = 'listen'; practice.phaseUntil = now + 1400; }
+    else practice.phase = 'sing';
+  }
+
+  function practiceTick(now) {
+    if (!practice) return;
+    if (practice.phase === 'listen' && now >= practice.phaseUntil) practice.phase = 'sing';
+    if (practice.phase === 'gap' && now >= practice.phaseUntil) {
+      if (practice.idx < practice.targets.length) beginTarget(now);
+      else { endPractice(true); return; }
+    }
+    renderStatus();
+  }
+
+  // 目標の ±1 半音以内で声が出ている時間を数え、設定の長さに達したら一音ぶんを採点する
+  function practiceStep(now) {
+    if (!practice || practice.phase !== 'sing') return;
+    const t = practice.targets[practice.idx];
+    const near = current !== null && Math.abs(current - t.midi) <= 1;
+    if (near) {
+      if (!practice.attempt) practice.attempt = { start: now, last: now, voiced: 0, frames: [] };
+      const a = practice.attempt;
+      a.voiced += Math.min(50, now - a.last);
+      a.last = now;
+      a.frames.push({ t: now - a.start, c: (current - t.midi) * 100 });
+      if (a.voiced >= settings.hold * 1000) finishTarget(now);
+    } else if (practice.attempt && now - practice.attempt.last > 500) {
+      practice.attempt = null; // 途切れたら最初から
+    }
+  }
+
+  function finishTarget(now) {
+    const t = practice.targets[practice.idx], fr = practice.attempt.frames;
+    const ma = fr.map((f, i) => {
+      let sum = 0, n = 0;
+      for (let j = i; j >= 0 && fr[j].t > f.t - 200; j--) { sum += fr[j].c; n++; }
+      return { t: f.t, c: sum / n };
+    });
+    const sus = ma.filter((f) => f.t >= ONSET_MS), ons = fr.filter((f) => f.t < ONSET_MS);
+    const mean = (a) => a.length ? a.reduce((x, f) => x + f.c, 0) / a.length : 0;
+    const within = (a, l) => a.length ? a.filter((f) => Math.abs(f.c) <= l).length / a.length : 0;
+    const hit = fr.find((f) => Math.abs(f.c) <= CLOSE);
+    practice.results.push(Object.assign({}, t, {
+      onset: mean(ons), mean: mean(sus), in25: within(sus, CLOSE), settle: hit ? hit.t : null,
+    }));
+    practice.idx++;
+    practice.phase = 'gap';
+    practice.phaseUntil = now + 700;
+    practice.attempt = null;
+    renderPracticeResult(practice, false);
+  }
+
+  function renderStatus() {
+    const p = practice, t = p.targets[Math.min(p.idx, p.targets.length - 1)];
+    const head = '<span class="pcount">' + Math.min(p.idx + 1, p.targets.length) + ' / ' + p.targets.length + '</span>';
+    let html;
+    if (p.phase === 'listen') html = head + '基準音を聞いてください：<b>' + keyLabel(t.midi) + '</b>';
+    else if (p.phase === 'gap') html = head + 'OK';
+    else {
+      const what = t.ref ? '' : (t.label ? '（' + t.label + '、基準音なし）' : '（基準音なし）');
+      const prog = p.attempt ? Math.min(1, p.attempt.voiced / (settings.hold * 1000)) : 0;
+      html = head + '<b>' + keyLabel(t.midi) + '</b>' + what + ' を ' + settings.hold + ' 秒伸ばしてください' +
+        '<div class="pbar"><div style="width:' + Math.round(prog * 100) + '%"></div></div>';
+    }
+    if (html !== lastStatus) { pui.status.innerHTML = html; lastStatus = html; }
+  }
+
+  const sc = (v) => (Math.round(v) > 0 ? '+' : '') + Math.round(v);
+  function renderPracticeResult(p, completed) {
+    const r = p.results;
+    let html = '<table class="ptable"><thead><tr><th>目標</th><th>出だし</th><th>伸ばし</th><th>±25内</th><th>合うまで</th></tr></thead><tbody>';
+    for (const x of r) {
+      html += '<tr><td>' + keyLabel(x.midi) + (x.ref ? '' : '<span class="noref">基準音なし</span>') + '</td>' +
+        '<td>' + sc(x.onset) + '</td>' +
+        '<td style="color:' + centsColor(x.mean) + '">' + sc(x.mean) + '</td>' +
+        '<td>' + Math.round(x.in25 * 100) + '%</td>' +
+        '<td>' + (x.settle === null ? '–' : (x.settle / 1000).toFixed(1) + ' 秒') + '</td></tr>';
+    }
+    html += '</tbody></table><p class="punit">数値の単位はセント。出だしは最初の 0.3 秒、伸ばしはそれ以降の平均です。</p>';
+
+    if (completed) {
+      const absMean = (a) => a.reduce((x, y) => x + Math.abs(y.mean), 0) / a.length;
+      const lines = ['伸ばしている部分のずれは、平均 ' + Math.round(absMean(r)) + ' セントでした（向きを含めた平均は ' +
+        sc(r.reduce((x, y) => x + y.mean, 0) / r.length) + ' セント）。'];
+      const withRef = r.filter((x) => x.ref), noRef = r.filter((x) => !x.ref);
+      if (withRef.length && noRef.length) {
+        lines.push('基準音を聞いた直後の音は平均 ' + Math.round(absMean(withRef)) + ' セント、自分で取った音は平均 ' +
+          Math.round(absMean(noRef)) + ' セントずれていました。');
+      }
+      if (p.type === 'scale') {
+        const d = r[r.length - 1].mean - r[0].mean;
+        lines.push('最後の音は、最初の音より ' + Math.abs(Math.round(d)) + ' セント' + (d < 0 ? '低く' : '高く') + 'なりました' +
+          (Math.abs(d) <= 15 ? '（ほとんどずれていません）。' : '。アカペラで歌ううちに全体がずれていく大きさの目安です。'));
+      }
+      html = '<div class="psummary">' + lines.map((l) => '<p>' + l + '</p>').join('') + '</div>' + html;
+    }
+    pui.result.innerHTML = html;
+  }
+
+  // ?demo のときだけ、自動テスト用に内部状態を覗けるようにする
+  if (new URLSearchParams(location.search).has('demo')) window.__pp = { get practice() { return practice; }, get osc() { return demoOsc; } };
+
   let lastRender = 0;
   function frame() {
     const now = performance.now();
@@ -385,7 +621,11 @@
     if (now - lastRender > 500) { lastRender = now; renderStats(); }
 
     // 縦軸の追従：現在の音が中心から離れたら、ゆっくり寄せる
-    if (settings.follow && current !== null) {
+    practiceTick(now);
+    const tgt = practiceTarget(true);
+    if (settings.follow && tgt !== null) {
+      viewCenter += (tgt - viewCenter) * 0.1;
+    } else if (settings.follow && current !== null) {
       const margin = settings.span * 0.25;
       const d = current - viewCenter;
       if (Math.abs(d) > margin) viewCenter += (d - Math.sign(d) * margin) * 0.08;

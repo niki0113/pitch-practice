@@ -99,6 +99,30 @@ canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%
 .stats-note { font-size: 11px; color: var(--muted); line-height: 1.6; margin: 10px 0 6px; }
 .sub-btn { background: #2a2f40; color: var(--text); border: 0; border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; margin-bottom: 6px; }
 
+.practice { background: var(--panel); border-radius: 14px; padding: 10px 16px; }
+.prow { display: flex; gap: 10px; align-items: center; }
+.prow select { flex: 1; min-width: 0; background: #121520; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; font-size: 14px; }
+.prow button { white-space: nowrap; }
+.pdesc { font-size: 12px; color: var(--muted); line-height: 1.6; margin-top: 6px; }
+.practice.active .pdesc { display: none; }
+.pstatus { font-size: 15px; margin-top: 8px; }
+.pstatus:empty { display: none; }
+.pstatus b { font-size: 18px; color: var(--good); }
+.pcount { display: inline-block; font-size: 12px; color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
+.pbar { height: 6px; background: #121520; border-radius: 3px; margin-top: 6px; overflow: hidden; }
+.pbar div { height: 100%; background: var(--good); transition: width .1s linear; }
+#pReplay { margin-top: 8px; display: none; }
+.practice.active #pReplay { display: inline-block; }
+.presult:empty { display: none; }
+.presult { margin-top: 8px; }
+.psummary p { font-size: 13px; line-height: 1.7; margin: 4px 0; }
+.ptable { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; margin-top: 6px; }
+.ptable th { font-weight: 400; color: var(--muted); font-size: 11px; text-align: right; padding: 3px 4px; }
+.ptable td { text-align: right; padding: 3px 4px; border-top: 1px solid var(--line); }
+.ptable th:first-child, .ptable td:first-child { text-align: left; }
+.noref { display: block; font-size: 10px; color: var(--muted); }
+.punit { font-size: 11px; color: var(--muted); margin: 6px 0 0; }
+
 footer { display: flex; justify-content: space-between; gap: 12px; padding: 6px 16px 10px; font-size: 12px; color: var(--muted); }
 footer a { color: var(--muted); }
 

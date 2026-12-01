@@ -34,6 +34,21 @@
     </div>
   </section>
 
+  <section class="practice">
+    <div class="prow">
+      <select id="pType" aria-label="練習の種類">
+        <option value="long">ロングトーン</option>
+        <option value="interval">跳躍</option>
+        <option value="scale">音階の上り下り</option>
+      </select>
+      <button id="pStart" class="primary">練習を始める</button>
+    </div>
+    <div id="pDesc" class="pdesc"></div>
+    <div id="pStatus" class="pstatus"></div>
+    <button id="pReplay" class="sub-btn">基準音をもう一度</button>
+    <div id="pResult" class="presult"></div>
+  </section>
+
   <section class="graph-wrap">
     <canvas id="graph"></canvas>
     <div id="hint" class="hint">「マイクを開始」を押して歌ってください。<br>左の鍵盤をタップすると、その音の基準音が鳴ります。</div>
@@ -79,6 +94,11 @@
         <input id="window" type="range" min="4" max="20" step="1" value="8">
       </label>
       <label class="check"><input id="follow" type="checkbox" checked> 声の高さに合わせて縦軸を追従</label>
+      <label>練習の音域（下限）<select id="rangeLo"></select></label>
+      <label>練習の音域（上限）<select id="rangeHi"></select></label>
+      <label>練習で伸ばす長さ
+        <select id="hold"><option value="1.5">1.5 秒</option><option value="2">2 秒</option><option value="3">3 秒</option><option value="5">5 秒</option></select>
+      </label>
     </div>
     <div class="level">入力レベル <div class="level-bar"><div id="levelFill"></div><div id="levelGate"></div></div></div>
   </details>
