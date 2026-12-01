@@ -18,7 +18,7 @@
   const g = ui.canvas.getContext('2d');
 
   // ---- 設定（localStorage に保存。使えない環境では既定値のまま） ----
-  const settings = { naming: 'ja', a4: 440, gate: -50, span: 20, window: 8, follow: true, pType: 'long', rangeLo: 57, rangeHi: 69, hold: 2, refAll: false, pReg: 'custom', ranges: {} };
+  const settings = { naming: 'ja', a4: 440, gate: -50, span: 20, window: 8, follow: true, pType: 'long', rangeLo: 57, rangeHi: 69, hold: 2, refAll: false, pReg: 'custom', pFocus: 'all', ranges: {} };
   try { Object.assign(settings, JSON.parse(localStorage.getItem('pitch-practice') || '{}')); } catch (e) { /* 無視 */ }
   function save() { try { localStorage.setItem('pitch-practice', JSON.stringify(settings)); } catch (e) { /* 無視 */ } }
   ui.naming.value = settings.naming; ui.a4.value = settings.a4; ui.gate.value = settings.gate;
@@ -459,26 +459,46 @@
     const r = settings.pReg !== 'custom' && settings.ranges[settings.pReg];
     return r ? r : [settings.rangeLo, settings.rangeHi];
   }
+  // 重点的に練習する範囲。音域全体からはみ出す部分は削り、空になったら null を返す
+  const FOCUS_SPAN = 5; // 上のほう、下のほうは端から 6 音
+  function focusZone(lo, hi) {
+    let z = [lo, hi];
+    if (settings.pFocus === 'top') z = [hi - FOCUS_SPAN, hi];
+    else if (settings.pFocus === 'bottom') z = [lo, lo + FOCUS_SPAN];
+    else if (settings.pFocus === 'break' && settings.ranges.chest) {
+      const c = settings.ranges.chest[1];   // 地声の上限の前後 3 半音
+      z = [c - 3, c + 3];
+    }
+    z = [Math.max(lo, z[0]), Math.min(hi, z[1])];
+    return z[0] <= z[1] ? z : null;
+  }
+
+  // 各練習の「要の音」（ロングトーンはその音、跳躍は跳んだ先、音階は頂点か出発点）が重点範囲に入るように選ぶ
   function buildTargets(type) {
     const [lo, hi] = practiceRange(), t = [];
+    const z = focusZone(lo, hi) || [lo, hi];
+    const inZ = (m) => m >= z[0] && m <= z[1];
+    const pick = (gen, ok) => { let v; for (let i = 0; i < 300; i++) { v = gen(); if (ok(v)) return v; } return v; };
     if (type === 'long') {
       let prev = null;
       for (let i = 0; i < 5; i++) {
-        let m;
-        do { m = rnd(lo, hi); } while (m === prev);
+        const m = pick(() => rnd(z[0], z[1]), (m) => m !== prev || z[0] === z[1]);
         prev = m;
         t.push({ midi: m, ref: true });
       }
     } else if (type === 'interval') {
       const iv = [4, 5, 7, 12].filter((s) => s <= hi - lo);
       for (let i = 0; i < 5; i++) {
-        const s = iv[rnd(0, iv.length - 1)], up = Math.random() < 0.5;
-        const base = up ? rnd(lo, hi - s) : rnd(lo + s, hi);
+        const [base, to, s, up] = pick(() => {
+          const s = iv[rnd(0, iv.length - 1)], up = Math.random() < 0.5;
+          const base = up ? rnd(lo, hi - s) : rnd(lo + s, hi);
+          return [base, up ? base + s : base - s, s, up];
+        }, (v) => inZ(v[1]));
         t.push({ midi: base, ref: true });
-        t.push({ midi: up ? base + s : base - s, ref: settings.refAll, label: INTERVAL_NAME[s] + (up ? '上' : '下') });
+        t.push({ midi: to, ref: settings.refAll, label: INTERVAL_NAME[s] + (up ? '上' : '下') });
       }
     } else {
-      const base = rnd(lo, hi - 7);
+      const base = pick(() => rnd(lo, hi - 7), (b) => settings.pFocus === 'bottom' ? inZ(b) : inZ(b + 7));
       [0, 2, 4, 5, 7, 5, 4, 2, 0].forEach((o, i) => t.push({ midi: base + o, ref: i === 0 || settings.refAll }));
     }
     return t;
@@ -639,7 +659,7 @@
   // ---- 声区ごとの音域測定 ----
   const REG_NAME = { chest: '地声', mix: 'ミックス', head: '裏声' };
   const HOLD_MEASURE = 400;  // この長さ安定して出せた音を「出せた」とみなす [ms]
-  const pReg = $('pReg'), refAll = $('refAll');
+  const pReg = $('pReg'), pFocus = $('pFocus'), refAll = $('refAll');
   let measure = null;        // { reg, note, since, got: Set }
 
   function syncPracticeRange() {
@@ -651,9 +671,17 @@
     }
     if (settings.pReg !== 'custom' && !settings.ranges[settings.pReg]) settings.pReg = 'custom';
     pReg.value = settings.pReg;
-    const [lo, hi] = practiceRange();
-    $('pRange').textContent = keyLabel(lo) + ' 〜 ' + keyLabel(hi);
+    const fb = pFocus.querySelector('option[value=break]');
+    fb.disabled = !settings.ranges.chest;
+    fb.textContent = '地声との切り替わり付近' + (settings.ranges.chest ? '' : '（地声が未測定）');
+    if (settings.pFocus === 'break' && !settings.ranges.chest) settings.pFocus = 'all';
+    pFocus.value = settings.pFocus;
+    const [lo, hi] = practiceRange(), z = focusZone(lo, hi);
+    let txt = keyLabel(lo) + ' 〜 ' + keyLabel(hi);
+    if (settings.pFocus !== 'all') txt += z ? '　重点 ' + keyLabel(z[0]) + ' 〜 ' + keyLabel(z[1]) : '　重点の範囲が音域の外です';
+    $('pRange').textContent = txt;
   }
+  pFocus.onchange = () => { settings.pFocus = pFocus.value; save(); syncPracticeRange(); };
   pReg.onchange = () => { settings.pReg = pReg.value; save(); syncPracticeRange(); };
   refAll.checked = settings.refAll;
   refAll.onchange = () => { settings.refAll = refAll.checked; save(); };
