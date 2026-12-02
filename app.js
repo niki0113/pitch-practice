@@ -67,7 +67,7 @@
   }
 
   // ---- 音声入力 ----
-  let audio = null, analyser = null, buf = null, stream = null, demoOsc = null, running = false;
+  let inputNode = null, audio = null, analyser = null, buf = null, stream = null, demoOsc = null, running = false;
 
   async function start() {
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
@@ -76,6 +76,13 @@
     analyser = audio.createAnalyser();
     analyser.fftSize = audio.sampleRate > 50000 ? 4096 : 2048;
     buf = new Float32Array(analyser.fftSize);
+    // 息の成分など高い音を落として、かすれた声でも音程を取りやすくする（4 次バターワース。Web Audio の Q は dB で指定）
+    inputNode = audio.createBiquadFilter();
+    const lp2 = audio.createBiquadFilter();
+    for (const [f, qLin] of [[inputNode, 0.5412], [lp2, 1.3066]]) {
+      f.type = 'lowpass'; f.frequency.value = Pitch.VOICE.lowpassHz; f.Q.value = 20 * Math.log10(qLin);
+    }
+    inputNode.connect(lp2).connect(analyser);
 
     if (new URLSearchParams(location.search).has('demo')) {
       // ?demo：マイクの代わりにビブラート付きの合成音で動作確認する
@@ -87,7 +94,7 @@
       const t = audio.currentTime;
       [220, 247, 262, 294, 330, 294, 262, 247].forEach((f, i) => demoOsc.frequency.setValueAtTime(f * (1 + (i % 3 - 1) * 0.008), t + i * 0.9));
       const amp = audio.createGain(); amp.gain.value = 0.2;
-      demoOsc.connect(amp).connect(analyser);
+      demoOsc.connect(amp).connect(inputNode);
       demoOsc.start();
     } else {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -97,7 +104,7 @@
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
-      audio.createMediaStreamSource(stream).connect(analyser);
+      audio.createMediaStreamSource(stream).connect(inputNode);
     }
     running = true;
     lastT = null;
@@ -186,8 +193,9 @@
 
     let midi = null;
     if (db > settings.gate) {
-      const r = Pitch.detectPitchYIN(buf, audio.sampleRate, { minFreq: 60, maxFreq: 1500, threshold: 0.12 });
-      if (r && r.clarity > 0.8) midi = freqToMidi(r.freq);
+      const r = Pitch.detectPitchYIN(buf, audio.sampleRate,
+        { minFreq: 60, maxFreq: 1500, threshold: Pitch.VOICE.threshold, fallback: Pitch.VOICE.fallback });
+      if (r && r.clarity > Pitch.VOICE.minClarity) midi = freqToMidi(r.freq);
     }
 
     if (midi !== null) {
@@ -665,7 +673,7 @@
   }
 
   // ?demo のときだけ、自動テスト用に内部状態を覗けるようにする
-  if (new URLSearchParams(location.search).has('demo')) window.__pp = { get practice() { return practice; }, get osc() { return demoOsc; }, get toneGain() { return toneGain; }, get song() { return song; }, get sp() { return sp; }, songClock: () => songClock() };
+  if (new URLSearchParams(location.search).has('demo')) window.__pp = { get practice() { return practice; }, get osc() { return demoOsc; }, get toneGain() { return toneGain; }, get input() { return inputNode; }, get audio() { return audio; }, get song() { return song; }, get sp() { return sp; }, songClock: () => songClock() };
 
   // ---- 声区ごとの音域測定 ----
   const REG_NAME = { chest: '地声', mix: 'ミックス', head: '裏声' };
@@ -925,7 +933,7 @@
     o.value = SAMPLE_ID; o.textContent = 'サンプル：きらきら星';
     lib.sel.appendChild(o);
     lib.sel.value = selectId && [...lib.sel.options].some((x) => x.value === selectId) ? selectId : '';
-    lib.del.disabled = !lib.sel.value || lib.sel.value === SAMPLE_ID;
+    lib.del.disabled = lib.rebuild.disabled = !lib.sel.value || lib.sel.value === SAMPLE_ID;
   }
 
   async function decodeBlob(b) {
@@ -934,7 +942,7 @@
     return audio.decodeAudioData(await b.arrayBuffer());
   }
   async function loadSongById(id) {
-    lib.del.disabled = !id || id === SAMPLE_ID;
+    lib.del.disabled = lib.rebuild.disabled = !id || id === SAMPLE_ID;
     if (!id) return;
     if (id === SAMPLE_ID) { setSong(sampleRecord(), {}); return; }
     sui.info.textContent = '読み込み中…';
@@ -948,6 +956,28 @@
     }
   }
   lib.sel.onchange = () => loadSongById(lib.sel.value);
+  lib.rebuild = $('songRebuild');
+  lib.rebuild.onclick = async () => {
+    const id = lib.sel.value;
+    if (!id || id === SAMPLE_ID) return;
+    const rec = await SongStore.get(id);
+    if (!rec || !rec.vocal) { alert('この曲には歌声の音源が保存されていないため、作り直せません。'); return; }
+    if (Object.keys(rec.lyrics || {}).length && !confirm('メロディを作り直すと、入力した歌詞は消えます。よろしいですか？')) return;
+    if (sp.playing) songStop(false);
+    lib.rebuild.disabled = true;
+    try {
+      const vbuf = song && song.id === id && song.vocal ? song.vocal : await decodeBlob(rec.vocal);
+      rec.notes = await Melody.extractMelody(Melody.toMono(vbuf), vbuf.sampleRate, (p) => { sui.info.textContent = 'メロディを作り直し中… ' + Math.round(p * 100) + '%'; });
+      rec.lyrics = {};
+      await SongStore.put(rec);
+      setSong(rec, { vocal: vbuf, backing: song && song.id === id ? song.backing : await decodeBlob(rec.backing) });
+      await refreshLibrary(id);
+    } catch (e) {
+      sui.info.textContent = '作り直せませんでした：' + e.message;
+    } finally {
+      lib.rebuild.disabled = false;
+    }
+  };
   lib.del.onclick = async () => {
     const id = lib.sel.value;
     if (!id || id === SAMPLE_ID) return;
@@ -1193,6 +1223,23 @@
     return m - diffTo(m, song.notes[i]);
   }
 
+  const TIME_TOL = 0.12;  // 歌い出しが早い、遅いのずれをこの秒数まで許す
+  const scoreOf = (n) => n.score || (n.score = { total: 0, voiced: 0, hit: 0, near: 0, sum: 0 });
+  /** 時刻 t の前後 w 秒にかかる音符の番号 */
+  function notesNear(t, w) {
+    const ns = song.notes, out = [];
+    let lo = 0, hi = ns.length - 1, k = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (ns[mid].start <= t + w) { k = mid; lo = mid + 1; } else hi = mid - 1; }
+    for (; k >= 0 && out.length < 4; k--) if (ns[k].end >= t - w) out.push(k); else if (ns[k].end < t - w - 2) break;
+    return out;
+  }
+  /** 音符の判定。ほとんど声を出していなければ不正解、出していればその時間の半分以上が目標の幅に入っていれば正解 */
+  function noteHit(n) {
+    const s = n.score;
+    if (!s || s.total <= 0.05) return null;
+    return s.voiced >= 0.3 * s.total && s.hit >= 0.5 * s.voiced;
+  }
+
   function songScoreStep(now) {
     if (!sp.playing || !song || !song.notes.length) return;
     const t = songClock();
@@ -1200,17 +1247,21 @@
     lastSongT = t;
     const h = history[history.length - 1];
     const i = noteAt(t);
-    if (i < 0) { if (h) h.song = { midi: h.midi, hit: null }; return; }
-    const n = song.notes[i];
-    const sc = n.score || (n.score = { total: 0, voiced: 0, hit: 0, near: 0, sum: 0 });
-    sc.total += dt;
+    if (i >= 0) scoreOf(song.notes[i]).total += dt;
     if (current === null) return;
-    const d = diffTo(current, n), c = d * 100;
+    // 前後 TIME_TOL 秒にかかる音符のうち、いちばん近い高さの音符と比べる
+    let best = -1, bd = Infinity;
+    for (const k of notesNear(t, TIME_TOL)) {
+      const d = diffTo(current, song.notes[k]);
+      if (Math.abs(d) < Math.abs(bd)) { bd = d; best = k; }
+    }
+    if (best < 0) { if (h) h.song = { midi: h.midi, hit: null }; return; }
+    const sc = scoreOf(song.notes[i >= 0 ? i : best]);
     sc.voiced += dt;
-    const hit = Math.abs(c) <= SS.tol;
+    const hit = Math.abs(bd * 100) <= SS.tol;
     if (hit) sc.hit += dt;
-    if (Math.abs(c) <= 100) { sc.near += dt; sc.sum += c * dt; }
-    if (h) h.song = { midi: target(n) + d, hit };   // 軌跡はガイドと同じオクターブに寄せて描く
+    if (Math.abs(bd) <= 1) { sc.near += dt; sc.sum += bd * 100 * dt; }
+    if (h) h.song = { midi: target(song.notes[best]) + bd, hit };   // 軌跡はガイドと同じオクターブに寄せて描く
   }
 
   function songTick() {
@@ -1244,23 +1295,30 @@
     for (const n of ns) if (n.score) for (const k in s) s[k] += n.score[k];
     return s;
   }
+  /** 正解だった音符の長さの割合 */
+  function accuracyOf(ns) {
+    let all = 0, ok = 0;
+    for (const n of ns) { const h = noteHit(n); if (h === null) continue; all += n.score.total; if (h) ok += n.score.total; }
+    return all > 0 ? ok / all : 0;
+  }
   function renderSongResult() {
     const scored = song.notes.filter((n) => n.score && n.score.total > 0.05);
     if (!scored.length) { sui.result.innerHTML = ''; return; }
     const s = sumScores(scored);
-    const acc = Math.round(s.hit / s.total * 100), vo = Math.round(s.voiced / s.total * 100);
+    const acc = Math.round(accuracyOf(scored) * 100), vo = Math.round(Math.min(1, s.voiced / s.total) * 100);
     const dev = s.near > 0 ? Math.round(s.sum / s.near) : 0;
     let html = '<div class="stat-cards">' +
       '<div class="card"><div class="k">音程正確率</div><div class="v">' + acc + '%</div></div>' +
       '<div class="card"><div class="k">声を出せていた割合</div><div class="v">' + vo + '%</div></div>' +
       '<div class="card"><div class="k">平均のずれ</div><div class="v">' + (dev > 0 ? '+' : '') + dev + '<span class="u">セント</span>' +
       '<div class="tend">' + (dev > 5 ? 'やや高め' : dev < -5 ? 'やや低め' : 'ほぼ中央') + '</div></div></div></div>';
-    html += '<p class="punit">音程正確率は、ガイドの音符がある時間のうち、目標の ±' + SS.tol + ' セント以内で歌えていた時間の割合です（声を出していない時間は不正解として数えます）。</p>';
+    html += '<p class="punit">音程正確率は、音符ごとに、声を出していた時間の半分以上が目標の ±' + SS.tol + ' セント以内なら正解として、' +
+      '正解だった音符の長さの割合を出しています（歌い出しの早い、遅いは ±' + TIME_TOL + ' 秒まで許し、ほとんど声を出していない音符は不正解）。</p>';
     html += '<div class="nhead"><span>フレーズごとの音程正確率（押すとその少し前から再生）</span></div><div class="phrases">';
     song.phrases.forEach((ph, k) => {
       const ns = song.notes.slice(ph.i0, ph.i1 + 1).filter((n) => n.score && n.score.total > 0.05);
       if (!ns.length) return;
-      const q = sumScores(ns), a = q.hit / q.total, d = q.near > 0 ? q.sum / q.near : 0;
+      const q = sumScores(ns), a = accuracyOf(ns), d = q.near > 0 ? q.sum / q.near : 0;
       const col = a >= 0.7 ? 'var(--good)' : a >= 0.4 ? 'var(--ok)' : 'var(--bad)';
       html += '<button class="phrase" data-k="' + k + '"><span class="ptime">' + fmt(ph.start) + '</span>' +
         '<span class="ptext">' + escapeHtml(ph.text || '（歌詞なし）') + '</span>' +
@@ -1299,10 +1357,8 @@
       if (x1 < KEY_W || x0 > W) continue;
       const y = midiToY(target(n)), h = Math.max(4, ps * 0.62);
       let fill = 'rgba(255,255,255,.16)';
-      if (n.score && n.end < t) {
-        const a = n.score.total > 0 ? n.score.hit / n.score.total : 0;
-        fill = a >= 0.7 ? 'rgba(61,220,151,.45)' : a >= 0.4 ? 'rgba(245,196,81,.45)' : 'rgba(255,107,107,.40)';
-      } else if (n.start <= t && t < n.end) fill = 'rgba(255,255,255,.32)';
+      const judged = n.end < t - TIME_TOL ? noteHit(n) : null;
+      if (judged !== null) fill = judged ? 'rgba(61,220,151,.45)' : 'rgba(255,107,107,.40)'; else if (n.start <= t && t < n.end) fill = 'rgba(255,255,255,.32)';
       g.fillStyle = fill;
       roundRect(Math.max(KEY_W, x0), y - h / 2, Math.min(W, x1) - Math.max(KEY_W, x0), h, Math.min(4, h / 2));
       if (n.lyric && x0 >= KEY_W - 2) {

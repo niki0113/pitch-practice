@@ -10,6 +10,8 @@
    * @param {number} [opt.minFreq=60]    検出する最低周波数 [Hz]
    * @param {number} [opt.maxFreq=1500]  検出する最高周波数 [Hz]
    * @param {number} [opt.threshold=0.12] 累積平均正規化差分関数のしきい値
+   * @param {number} [opt.fallback=0] しきい値を下回る谷がないとき、最も深い谷がこの値より浅ければ採用する
+   *   （息の混じった声やかすれた声は周期性が弱く、しきい値だけでは取りこぼすため）
    * @returns {{freq:number, clarity:number}|null}
    */
   function detectPitchYIN(buf, sampleRate, opt) {
@@ -17,6 +19,7 @@
     const minFreq = opt.minFreq || 60;
     const maxFreq = opt.maxFreq || 1500;
     const threshold = opt.threshold || 0.12;
+    const fallback = opt.fallback || 0;
 
     const tauMin = Math.max(2, Math.floor(sampleRate / maxFreq));
     const tauMax = Math.min(Math.floor(sampleRate / minFreq), Math.floor(buf.length / 2));
@@ -52,6 +55,11 @@
         break;
       }
     }
+    if (tau < 0 && fallback > 0) {
+      let best = 1;
+      for (let t = tauMin; t <= tauMax; t++) if (cmnd[t] < best) { best = cmnd[t]; tau = t; }
+      if (best > fallback) tau = -1;
+    }
     if (tau < 0) return null;
 
     // 放物線補間で谷の位置を精密化
@@ -73,7 +81,27 @@
     return rms > 0 ? 20 * Math.log10(rms) : -Infinity;
   }
 
-  const api = { detectPitchYIN, rmsDb };
+  /** 2 次の低域通過フィルタを 2 段重ねた 4 次バターワース特性で、信号の高い成分を落とす */
+  function lowpass(sig, sr, fc) {
+    let y = sig;
+    for (const q of [0.5412, 1.3066]) {
+      const w = 2 * Math.PI * fc / sr, al = Math.sin(w) / (2 * q), c = Math.cos(w), a0 = 1 + al;
+      const b0 = (1 - c) / 2 / a0, b1 = (1 - c) / a0, a1 = -2 * c / a0, a2 = (1 - al) / a0;
+      const out = new Float32Array(y.length);
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+      for (let i = 0; i < y.length; i++) {
+        const xi = y[i], v = b0 * xi + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = xi; y2 = y1; y1 = v; out[i] = v;
+      }
+      y = out;
+    }
+    return y;
+  }
+
+  // 歌声向けの推定設定（実際の歌声で、取りこぼしが少なく、隣の推定値とのつながりもよかった値）
+  const VOICE = { threshold: 0.15, fallback: 0.4, minClarity: 0.55, lowpassHz: 1500 };
+
+  const api = { detectPitchYIN, rmsDb, lowpass, VOICE };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else global.Pitch = api;
 })(this);
