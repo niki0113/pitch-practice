@@ -18,7 +18,7 @@
   const g = ui.canvas.getContext('2d');
 
   // ---- 設定（localStorage に保存。使えない環境では既定値のまま） ----
-  const settings = { naming: 'ja', a4: 440, gate: -50, span: 20, window: 8, follow: true, pType: 'long', rangeLo: 57, rangeHi: 69, hold: 2, refAll: false, pReg: 'custom', pFocus: 'all', ranges: {}, refVol: 1 };
+  const settings = { naming: 'ja', a4: 440, gate: -50, span: 20, window: 8, follow: true, pType: 'long', rangeLo: 57, rangeHi: 69, hold: 2, refAll: false, pReg: 'custom', pFocus: 'all', ranges: {}, refVol: 1, mode: 'free' };
   try { Object.assign(settings, JSON.parse(localStorage.getItem('pitch-practice') || '{}')); } catch (e) { /* 無視 */ }
   function save() { try { localStorage.setItem('pitch-practice', JSON.stringify(settings)); } catch (e) { /* 無視 */ } }
   ui.naming.value = settings.naming; ui.a4.value = settings.a4; ui.gate.value = settings.gate;
@@ -346,6 +346,7 @@
     ui.canvas.height = Math.round(H * dpr);
   }
   window.addEventListener('resize', resize);
+  if (window.ResizeObserver) new ResizeObserver(() => resize()).observe(document.querySelector('.graph-wrap'));
   resize();
 
   const pxPerSemi = () => H / settings.span;
@@ -1233,6 +1234,7 @@
   }
   function songStop(showResult) {
     if (!sp.playing) return;
+    exitSing();
     const t = songTime();
     for (const x of [sp.src, sp.vocalSrc]) if (x) { try { x.stop(); } catch (e) { /* 既に止まっている */ } }
     if (guideGain) { guideGain.gain.cancelScheduledValues(0); guideGain.gain.setValueAtTime(0, audio.currentTime); }
@@ -1241,7 +1243,10 @@
     sui.play.classList.remove('stop');
     sui.box.classList.remove('playing');
     updateTimeText();
-    if (showResult) renderSongResult();
+    if (showResult) {
+      renderSongResult();
+      if (sui.result.firstChild) setTimeout(() => sui.result.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+    }
   }
   sui.play.onclick = async () => {
     if (sp.playing) { songStop(true); return; }
@@ -1252,6 +1257,7 @@
     if (!running) { await start(); if (!running) return; }
     if (sp.pos >= songLength() - 0.2) sp.pos = 0;
     songStart(sp.pos);
+    enterSing();
   };
   sui.pos.oninput = () => { if (!sp.playing) { sp.pos = Number(sui.pos.value); updateTimeText(); } };
   sui.pos.onchange = () => { if (sp.playing) { songStop(false); songStart(Number(sui.pos.value)); } };
@@ -1388,13 +1394,14 @@
         if (sp.playing) songStop(false);
         if (!running) { await start(); if (!running) return; }
         songStart(Math.max(0, ph.start - 1.5));
+        enterSing();
       };
     });
   }
 
   // -- グラフ（曲モード） --
   const NOW_RATIO = 0.35; // 現在時刻の縦線を、左端から何割の位置に置くか
-  function songView() { return !!(song && song.notes && song.notes.length && (sp.playing || sp.pos > 0 || sui.box.open)); }
+  function songView() { return mode === 'song' && !!(song && song.notes && song.notes.length); }
   function songFollow() {
     if (!song || !song.notes.length) return;
     const t = songClock(), sec = settings.window;
@@ -1447,6 +1454,50 @@
     g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); g.fill();
   }
   sui.box.addEventListener('toggle', () => { if (sui.box.open) renderSongInfo(); });
+
+  // ---- 画面の切り替え（タブ）と、歌うときの画面 ----
+  let mode = ['free', 'practice', 'song', 'range'].includes(settings.mode) ? settings.mode : 'free';
+  const tabBtns = document.querySelectorAll('.tabs button');
+  function setMode(m) {
+    if (m !== 'practice' && practice) endPractice(false);
+    if (m !== 'song' && sp.playing) songStop(false);
+    if (m !== 'range' && measure) endMeasure();
+    mode = m;
+    settings.mode = m;
+    save();
+    tabBtns.forEach((b) => b.setAttribute('aria-selected', String(b.dataset.mode === m)));
+    document.querySelectorAll('[data-modes]').forEach((el) => { el.hidden = !el.dataset.modes.split(' ').includes(m); });
+    if (m === 'song' && !sui.box.open) sui.box.open = true;   // 曲の一覧はこのとき初めて読み込む
+    if (m === 'range') $('rangeBox').open = true;
+    if (m === 'free') $('stats').open = true;
+    resize();
+  }
+  tabBtns.forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
+
+  // 曲の再生中は、曲名、再生操作、音量、音程の表示、グラフ、歌詞だけを画面いっぱいに出す
+  function enterSing() {
+    $('songTitle').textContent = song ? song.name : '';
+    document.body.classList.add('sing');
+    window.scrollTo(0, 0);
+    resize();
+  }
+  function exitSing() {
+    document.body.classList.remove('sing');
+    resize();
+  }
+  const fullBtn = $('fullBtn');
+  if (!document.documentElement.requestFullscreen) fullBtn.hidden = true; // iPhone の Safari は未対応
+  fullBtn.onclick = () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+  };
+  // PC ではスペースキーで再生と停止
+  document.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space' || mode !== 'song' || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(e.target.tagName)) return;
+    e.preventDefault();
+    sui.play.click();
+  });
+  setMode(mode);
 
   let lastRender = 0;
   function frame() {

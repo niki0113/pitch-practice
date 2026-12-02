@@ -7,7 +7,7 @@
 <meta name="description" content="マイク入力から歌声の音程をリアルタイムに表示する練習用アプリ">
 <title>Pitch Practice｜歌の音程チェッカー</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%8E%A4%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20261202d">
+<link rel="stylesheet" href="style.css?v=20261202e">
 </head>
 <body>
 <header>
@@ -16,25 +16,13 @@
 </header>
 
 <main>
-  <section class="readout" aria-live="polite">
-    <div class="note-block">
-      <div id="noteName" class="note-name">–</div>
-      <div id="noteSub" class="note-sub">&nbsp;</div>
-    </div>
-    <div class="meter-block">
-      <div class="meter" id="meter">
-        <div class="meter-zone"></div>
-        <div class="meter-center"></div>
-        <div class="meter-needle" id="needle"></div>
-        <span class="meter-label left">低い</span>
-        <span class="meter-label right">高い</span>
-      </div>
-      <div class="meter-scale"><span>-50</span><span>-25</span><span>0</span><span>+25</span><span>+50</span></div>
-      <div id="centsText" class="cents-text">&nbsp;</div>
-    </div>
-  </section>
-
-  <section class="practice">
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-mode="free">自由に歌う</button>
+    <button role="tab" data-mode="practice">出題練習</button>
+    <button role="tab" data-mode="song">曲で練習</button>
+    <button role="tab" data-mode="range">音域測定</button>
+  </nav>
+  <section class="practice" data-modes="practice">
     <div class="prow">
       <select id="pType" aria-label="練習の種類">
         <option value="long">ロングトーン</option>
@@ -69,7 +57,7 @@
     <div id="pResult" class="presult"></div>
   </section>
 
-  <details class="song" id="songBox">
+  <details class="song" id="songBox" data-modes="song">
     <summary>曲で練習（音程正確率）</summary>
     <div class="slib">
       <select id="songSel" aria-label="保存した曲"><option value="">曲を選んでください</option></select>
@@ -96,9 +84,11 @@
     </details>
     <div id="songInfo" class="sinfo"></div>
     <div class="transport">
+      <span id="songTitle" class="stitle"></span>
       <button id="songPlay" class="primary">再生</button>
       <input id="songPos" type="range" min="0" max="1" step="0.1" value="0" aria-label="再生位置">
       <span id="songTimeTxt" class="stime">0:00 / 0:00</span>
+      <button id="fullBtn" class="sub-btn fullbtn" title="ブラウザの全画面表示">全画面</button>
     </div>
     <div class="mixer">
       <label><span>伴奏</span><input id="backVol" type="range" min="0" max="1.5" step="0.05"><span id="backVolVal" class="vval"></span></label>
@@ -134,20 +124,38 @@
     <div id="songResult"></div>
   </details>
 
-  <section class="graph-wrap">
-    <canvas id="graph"></canvas>
-    <div id="songLyrics" class="lyrics"></div>
-    <div id="hint" class="hint">「マイクを開始」を押して歌ってください。<br>左の鍵盤をタップすると、その音の基準音が鳴ります。</div>
-  </section>
-
-  <details class="range" id="rangeBox">
+  <details class="range" id="rangeBox" data-modes="range">
     <summary>音域測定</summary>
     <p class="rdesc">測る声区を選んで「測る」を押し、その声区で出しやすい低い音から、ドレミと一音ずつ上がってください。高い音が出なくなったら、同じように下へ降りて、低い音が出なくなるまで歌います。0.4 秒以上安定して出せた音が、音域として記録されます。終わったら「終了」を押してください。</p>
     <div id="rangeRows"></div>
     <div id="mStatus" class="mstatus"></div>
   </details>
 
-  <details class="stats" id="stats">
+  <section class="readout" aria-live="polite">
+    <div class="note-block">
+      <div id="noteName" class="note-name">–</div>
+      <div id="noteSub" class="note-sub">&nbsp;</div>
+    </div>
+    <div class="meter-block">
+      <div class="meter" id="meter">
+        <div class="meter-zone"></div>
+        <div class="meter-center"></div>
+        <div class="meter-needle" id="needle"></div>
+        <span class="meter-label left">低い</span>
+        <span class="meter-label right">高い</span>
+      </div>
+      <div class="meter-scale"><span>-50</span><span>-25</span><span>0</span><span>+25</span><span>+50</span></div>
+      <div id="centsText" class="cents-text">&nbsp;</div>
+    </div>
+  </section>
+
+  <section class="graph-wrap">
+    <canvas id="graph"></canvas>
+    <div id="songLyrics" class="lyrics"></div>
+    <div id="hint" class="hint">「マイクを開始」を押して歌ってください。<br>左の鍵盤をタップすると、その音の基準音が鳴ります。</div>
+  </section>
+
+  <details class="stats" id="stats" data-modes="free">
     <summary>今回の傾向 <span id="statsTime"></span></summary>
     <div class="stat-cards">
       <div class="card"><div class="k">±10 セント内</div><div class="v" id="sIn10">–</div></div>
@@ -204,11 +212,11 @@
   <a href="https://github.com/niki0113/pitch-practice">GitHub</a>
 </footer>
 
-<script src="pitch.js?v=20261202d"></script>
-<script src="midi.js?v=20261202d"></script>
-<script src="melody.js?v=20261202d"></script>
-<script src="store.js?v=20261202d"></script>
-<script src="lyrics.js?v=20261202d"></script>
-<script src="app.js?v=20261202d"></script>
+<script src="pitch.js?v=20261202e"></script>
+<script src="midi.js?v=20261202e"></script>
+<script src="melody.js?v=20261202e"></script>
+<script src="store.js?v=20261202e"></script>
+<script src="lyrics.js?v=20261202e"></script>
+<script src="app.js?v=20261202e"></script>
 </body>
 </html>
