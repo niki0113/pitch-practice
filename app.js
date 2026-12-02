@@ -860,6 +860,7 @@
   const lib = {
     sel: $('songSel'), del: $('songDel'), add: $('addSong'), name: $('newName'), vocal: $('vocalFile'), back: $('backFile'),
     make: $('makeMelody'), status: $('makeStatus'), lyrBox: $('lyricBox'), lyr: $('lyricRows'),
+    paste: $('lyricPaste'), auto: $('lyricAuto'), pasteStatus: $('lyricStatus'),
   };
   const SAMPLE_ID = 'sample';
   let libLoaded = false, saveTimer = null;
@@ -884,8 +885,10 @@
     song = {
       id: rec.id, name: rec.name, notes, phrases: buildPhrases(notes), lyricsText: Object.assign({}, rec.lyrics || {}),
       duration: notes.length ? notes[notes.length - 1].end : 0, backing: buf.backing || null, vocal: buf.vocal || null,
-      parsed: buf.parsed || null,
+      parsed: buf.parsed || null, lyricsFull: rec.lyricsFull || '',
     };
+    lib.paste.value = song.lyricsFull;
+    lib.pasteStatus.textContent = '';
     applyLyrics();
     sp.pos = 0;
     sui.result.innerHTML = '';
@@ -915,6 +918,7 @@
     if (!rec) return;
     rec.notes = song.notes.map((n) => ({ midi: n.midi, start: n.start, end: n.end, lyric: n.lyric, brk: n.brk }));
     rec.lyrics = song.lyricsText;
+    rec.lyricsFull = song.lyricsFull;
     await SongStore.put(rec);
   }
   const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => saveCurrent().catch((e) => console.error(e)), 600); };
@@ -1062,6 +1066,35 @@
     const notes = Midi.attachLyrics(Midi.toMonophonic(tr.notes), song.parsed.lyrics);
     setSong({ id: song.id, name: song.name, notes, lyrics: {} }, { backing: song.backing, vocal: song.vocal, parsed: song.parsed });
     saveCurrent();
+  };
+
+  // -- 歌詞の全文から自動で割り当てる --
+  lib.auto.onclick = async () => {
+    const text = lib.paste.value.trim();
+    if (!song || !song.notes.length) { alert('先に曲を選んでください。'); return; }
+    if (!text) { alert('歌詞の全文を貼り付けてください。'); return; }
+    const say = (t) => { lib.pasteStatus.textContent = t; };
+    lib.auto.disabled = true;
+    try {
+      let tk = null;
+      say('読みがなの辞書を読み込み中…（初回だけ約 18 MB をダウンロードします）');
+      try { tk = await Lyrics.loadTokenizer(); }
+      catch (e) { say('辞書を読み込めなかったので、ひらがなとカタカナだけで割り当てます。'); }
+      if (tk) say('割り当て中…');
+      await new Promise((r) => setTimeout(r, 0));
+      const r = Lyrics.assignLyrics(song.notes, text, tk);
+      const notes = song.notes.map((n, i) => ({ midi: n.midi, start: n.start, end: n.end, lyric: r.lyrics[i], brk: r.brk[i] }));
+      const was = sp.playing;
+      if (was) songStop(false);
+      setSong({ id: song.id, name: song.name, notes, lyrics: {}, lyricsFull: text }, { vocal: song.vocal, backing: song.backing, parsed: song.parsed });
+      await saveCurrent();
+      say(r.lines + ' 行のうち ' + r.matched + ' 行を割り当てました。ずれている箇所は、下のフレーズごとの欄で直せます。');
+    } catch (e) {
+      console.error(e);
+      say('割り当てられませんでした：' + e.message);
+    } finally {
+      lib.auto.disabled = false;
+    }
   };
 
   // -- 歌詞の入力 --

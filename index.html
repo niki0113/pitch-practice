@@ -121,7 +121,12 @@
     </details>
     <details class="lyricbox" id="lyricBox">
       <summary>歌詞の入力</summary>
-      <p class="snote">フレーズごとに、ひらがなで入力すると一文字ずつ音符に割り当てます（「きょ」「っ」のような小さい文字は前の文字と同じ音符）。右の数字は「文字数/音符数」で、そろうと緑になります。入力した歌詞は自動で保存されます。</p>
+      <p class="snote">歌詞の全文を貼り付けて「自動で割り当て」を押すと、漢字を読みがなに直し、一行ずつ音符に割り当てます。うまく合わない箇所は、下のフレーズごとの欄をひらがなで直してください（「きょ」「っ」のような小さい文字は前の文字と同じ音符）。右の数字は「文字数/音符数」で、そろうと緑になります。歌詞は自動で保存されます。</p>
+      <div class="lpaste">
+        <textarea id="lyricPaste" rows="5" placeholder="歌詞の全文をここに貼り付けて、「自動で割り当て」を押してください。漢字は読みがなに直して、一行ずつ音符に割り当てます。"></textarea>
+        <button id="lyricAuto" class="primary">自動で割り当て</button>
+        <div id="lyricStatus" class="mstatus"></div>
+      </div>
       <div id="lyricRows"></div>
     </details>
     <div id="songResult"></div>
@@ -199,6 +204,7 @@
 <script src="midi.js"></script>
 <script src="melody.js"></script>
 <script src="store.js"></script>
+<script src="lyrics.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
