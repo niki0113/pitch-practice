@@ -56,9 +56,16 @@
       }
     }
     if (tau < 0 && fallback > 0) {
+      // 一番深い谷をそのまま選ぶと、周期の 2 倍（1 オクターブ下）の谷を選びやすい。
+      // 深さが一番深い谷に近い谷のうち、周期の短いもの（高い音）を選ぶ
       let best = 1;
-      for (let t = tauMin; t <= tauMax; t++) if (cmnd[t] < best) { best = cmnd[t]; tau = t; }
-      if (best > fallback) tau = -1;
+      for (let t = tauMin; t <= tauMax; t++) if (cmnd[t] < best) best = cmnd[t];
+      if (best <= fallback) {
+        const lim = best + 0.1;
+        for (let t = tauMin + 1; t < tauMax; t++) {
+          if (cmnd[t] <= lim && cmnd[t] <= cmnd[t - 1] && cmnd[t] <= cmnd[t + 1]) { tau = t; break; }
+        }
+      }
     }
     if (tau < 0) return null;
 
