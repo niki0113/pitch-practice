@@ -7,7 +7,7 @@
 <meta name="description" content="マイク入力から歌声の音程をリアルタイムに表示する練習用アプリ">
 <title>Pitch Practice｜歌の音程チェッカー</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%8E%A4%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20261202c">
+<link rel="stylesheet" href="style.css?v=20261202d">
 </head>
 <body>
 <header>
@@ -100,8 +100,13 @@
       <input id="songPos" type="range" min="0" max="1" step="0.1" value="0" aria-label="再生位置">
       <span id="songTimeTxt" class="stime">0:00 / 0:00</span>
     </div>
+    <div class="mixer">
+      <label><span>伴奏</span><input id="backVol" type="range" min="0" max="1.5" step="0.05"><span id="backVolVal" class="vval"></span></label>
+      <label><span>元の歌声</span><input id="vocalVol" type="range" min="0" max="1.5" step="0.05"><span id="vocalVolVal" class="vval"></span></label>
+      <label><span>ガイド</span><input id="guideVol" type="range" min="0" max="1" step="0.05"><span id="guideVolVal" class="vval"></span></label>
+    </div>
     <details class="ssettings">
-    <summary>曲の設定（キー、正解の幅、音量、ずれの補正）</summary>
+    <summary>曲の設定（キー、正解の幅、ずれの補正）</summary>
     <div class="grid">
       <label>キー <select id="songKey"></select></label>
       <label>正解の幅
@@ -109,9 +114,6 @@
       </label>
       <label class="check"><input id="octFree" type="checkbox"> オクターブ違いも正解にする</label>
       <label class="check"><input id="guideOn" type="checkbox"> ガイドメロディを鳴らす</label>
-      <label>ガイドの音量 <input id="guideVol" type="range" min="0" max="0.6" step="0.05"></label>
-      <label>伴奏の音量 <input id="backVol" type="range" min="0" max="1" step="0.05"></label>
-      <label>元の歌声の音量 <input id="vocalVol" type="range" min="0" max="1" step="0.05"></label>
       <label>伴奏とメロディのずれ <span id="backOffsetVal"></span>
         <input id="backOffset" type="range" min="-2000" max="2000" step="10"></label>
       <label>タイミング補正 <span id="latencyVal"></span>
@@ -185,6 +187,8 @@
         <input id="window" type="range" min="4" max="20" step="1" value="8">
       </label>
       <label class="check"><input id="follow" type="checkbox" checked> 声の高さに合わせて縦軸を追従</label>
+      <label>基準音の音量 <span id="refVolVal"></span>
+        <input id="refVol" type="range" min="0" max="1.5" step="0.05"></label>
       <label>練習の音域（下限）<select id="rangeLo"></select></label>
       <label>練習の音域（上限）<select id="rangeHi"></select></label>
       <label>練習で伸ばす長さ
@@ -200,11 +204,11 @@
   <a href="https://github.com/niki0113/pitch-practice">GitHub</a>
 </footer>
 
-<script src="pitch.js?v=20261202c"></script>
-<script src="midi.js?v=20261202c"></script>
-<script src="melody.js?v=20261202c"></script>
-<script src="store.js?v=20261202c"></script>
-<script src="lyrics.js?v=20261202c"></script>
-<script src="app.js?v=20261202c"></script>
+<script src="pitch.js?v=20261202d"></script>
+<script src="midi.js?v=20261202d"></script>
+<script src="melody.js?v=20261202d"></script>
+<script src="store.js?v=20261202d"></script>
+<script src="lyrics.js?v=20261202d"></script>
+<script src="app.js?v=20261202d"></script>
 </body>
 </html>

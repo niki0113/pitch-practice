@@ -174,6 +174,10 @@ canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%
 .lcount { font-size: 12px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 #lyricRows .empty { font-size: 12px; color: var(--muted); }
 #lyricRows { max-height: 50vh; overflow-y: auto; }
+.mixer { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 4px 16px; margin: 0 0 8px; }
+.mixer label { display: grid; grid-template-columns: 64px 1fr 44px; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.mixer input[type=range] { min-width: 0; }
+.vval { text-align: right; font-variant-numeric: tabular-nums; }
 .snote { font-size: 11px; color: var(--muted); line-height: 1.7; margin: 4px 0 8px; }
 #songResult .stat-cards { margin-top: 4px; }
 .phrases { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; margin-bottom: 8px; }

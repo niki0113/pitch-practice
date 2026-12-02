@@ -18,7 +18,7 @@
   const g = ui.canvas.getContext('2d');
 
   // ---- 設定（localStorage に保存。使えない環境では既定値のまま） ----
-  const settings = { naming: 'ja', a4: 440, gate: -50, span: 20, window: 8, follow: true, pType: 'long', rangeLo: 57, rangeHi: 69, hold: 2, refAll: false, pReg: 'custom', pFocus: 'all', ranges: {} };
+  const settings = { naming: 'ja', a4: 440, gate: -50, span: 20, window: 8, follow: true, pType: 'long', rangeLo: 57, rangeHi: 69, hold: 2, refAll: false, pReg: 'custom', pFocus: 'all', ranges: {}, refVol: 1 };
   try { Object.assign(settings, JSON.parse(localStorage.getItem('pitch-practice') || '{}')); } catch (e) { /* 無視 */ }
   function save() { try { localStorage.setItem('pitch-practice', JSON.stringify(settings)); } catch (e) { /* 無視 */ } }
   ui.naming.value = settings.naming; ui.a4.value = settings.a4; ui.gate.value = settings.gate;
@@ -39,6 +39,13 @@
   ui.span.oninput = () => { settings.span = Number(ui.span.value); save(); };
   ui.window.oninput = () => { settings.window = Number(ui.window.value); syncLabels(); save(); };
   ui.follow.onchange = () => { settings.follow = ui.follow.checked; save(); };
+  const refVolEl = $('refVol');
+  const syncRefVol = () => { $('refVolVal').textContent = Math.round(settings.refVol * 100) + '%'; };
+  refVolEl.value = settings.refVol; syncRefVol();
+  refVolEl.oninput = () => {
+    settings.refVol = Number(refVolEl.value); save(); syncRefVol();
+    if (toneMaster) toneMaster.gain.value = settings.refVol;
+  };
 
   // ---- 音名の換算 ----
   const freqToMidi = (f) => 69 + 12 * Math.log2(f / settings.a4);
@@ -138,7 +145,7 @@
   let refTone = null; // { midi, until }
   // 基準音は、鳴らし続けている発振器の音量を上げ下げして出す。
   // 毎回新しい発振器を作る方式だと、iPhone の Safari ではボタン操作の外（自動で次の音へ進んだとき）に鳴らないことがある。
-  let toneOsc = null, toneGain = null;
+  let toneOsc = null, toneGain = null, toneMaster = null;
   function ensureTone() {
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
     if (toneOsc) return;
@@ -146,7 +153,9 @@
     toneOsc.type = 'triangle';
     toneGain = audio.createGain();
     toneGain.gain.value = 0;
-    toneOsc.connect(toneGain).connect(audio.destination);
+    toneMaster = audio.createGain();
+    toneMaster.gain.value = settings.refVol;
+    toneOsc.connect(toneGain).connect(toneMaster).connect(audio.destination);
     toneOsc.start();
   }
   function playRef(midi) {
@@ -786,7 +795,7 @@
 
   let song = null;       // { name, notes:[{midi,start,end,lyric,brk,score}], phrases:[{i0,i1,start,end,text}], duration, backing, parsed }
   let sp = { playing: false, pos: 0, ctxStart: 0, from: 0, src: null, backGain: null };
-  let guideOsc = null, guideGain = null, lastSongT = null;
+  let guideOsc = null, guideGain = null, guideMaster = null, lastSongT = null;
 
   function ensureGuide() {
     ensureTone();
@@ -795,7 +804,9 @@
     guideOsc.type = 'triangle';
     guideGain = audio.createGain();
     guideGain.gain.value = 0;
-    guideOsc.connect(guideGain).connect(audio.destination);
+    guideMaster = audio.createGain();
+    guideMaster.gain.value = SS.guideVol;
+    guideOsc.connect(guideGain).connect(guideMaster).connect(audio.destination);
     guideOsc.start();
   }
 
@@ -831,9 +842,20 @@
   sui.oct.onchange = () => { SS.octFree = sui.oct.checked; save(); };
   sui.tol.onchange = () => { SS.tol = Number(sui.tol.value); save(); };
   sui.guide.onchange = () => { SS.guide = sui.guide.checked; save(); restartIfPlaying(); };
-  sui.guideVol.onchange = () => { SS.guideVol = Number(sui.guideVol.value); save(); restartIfPlaying(); };
-  sui.vocalVol.oninput = () => { SS.vocalVol = Number(sui.vocalVol.value); save(); if (sp.vocalGain) sp.vocalGain.gain.value = SS.vocalVol; };
-  sui.backVol.oninput = () => { SS.backVol = Number(sui.backVol.value); save(); if (sp.backGain) sp.backGain.gain.value = SS.backVol; };
+  // 音量は再生中でもすぐ反映する
+  const volPct = (v) => Math.round(v * 100) + '%';
+  function syncVolLabels() {
+    $('backVolVal').textContent = volPct(SS.backVol);
+    $('vocalVolVal').textContent = volPct(SS.vocalVol);
+    $('guideVolVal').textContent = volPct(SS.guideVol);
+  }
+  sui.guideVol.oninput = () => {
+    SS.guideVol = Number(sui.guideVol.value); save(); syncVolLabels();
+    if (guideMaster) guideMaster.gain.value = SS.guideVol;
+  };
+  sui.vocalVol.oninput = () => { SS.vocalVol = Number(sui.vocalVol.value); save(); syncVolLabels(); if (sp.vocalGain) sp.vocalGain.gain.value = SS.vocalVol; };
+  sui.backVol.oninput = () => { SS.backVol = Number(sui.backVol.value); save(); syncVolLabels(); if (sp.backGain) sp.backGain.gain.value = SS.backVol; };
+  syncVolLabels();
   sui.offset.oninput = () => { SS.backOffset = Number(sui.offset.value); save(); syncSongControls(); };
   sui.offset.onchange = restartIfPlaying;
   sui.lat.oninput = () => { SS.latency = Number(sui.lat.value); save(); syncSongControls(); };
@@ -1195,8 +1217,8 @@
         const s = t0 + Math.max(0, n.start - from), e = t0 + (n.end - from);
         guideOsc.frequency.setValueAtTime(midiToFreq(target(n)), s);
         gp.setValueAtTime(0, s);
-        gp.linearRampToValueAtTime(SS.guideVol, s + 0.015);
-        gp.setValueAtTime(SS.guideVol, Math.max(s + 0.02, e - 0.03));
+        gp.linearRampToValueAtTime(1, s + 0.015);
+        gp.setValueAtTime(1, Math.max(s + 0.02, e - 0.03));
         gp.linearRampToValueAtTime(0, e);
       }
     }
