@@ -7,7 +7,7 @@
 <meta name="description" content="マイク入力から歌声の音程をリアルタイムに表示する練習用アプリ">
 <title>Pitch Practice｜歌の音程チェッカー</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%8E%A4%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20261202e">
+<link rel="stylesheet" href="style.css?v=20261202f">
 </head>
 <body>
 <header>
@@ -58,29 +58,22 @@
   </section>
 
   <details class="song" id="songBox" data-modes="song">
-    <summary>曲で練習（音程正確率）</summary>
+    <summary>曲で練習</summary>
     <div class="slib">
       <select id="songSel" aria-label="保存した曲"><option value="">曲を選んでください</option></select>
-      <button id="songRebuild" class="sub-btn" disabled title="保存してある歌声から、メロディを作り直します">作り直す</button>
+      <button id="songRebuild" class="sub-btn" disabled title="保存してある歌声から、お手本の線を作り直します">作り直す</button>
       <button id="songDel" class="sub-btn" disabled>削除</button>
     </div>
     <details class="addsong" id="addSong">
       <summary>曲を追加</summary>
-      <p class="snote">曲の音源を、ボーカルだけの音源（歌声）と、ボーカルを抜いた音源（伴奏）に分けてから読み込みます。分けるには、無料のソフト Ultimate Vocal Remover（Windows と Mac）などを使います。歌声からメロディを自動で作り、歌声と伴奏と一緒にこのブラウザに保存します。</p>
+      <p class="snote">曲の音源を、ボーカルだけの音源（歌声）と、ボーカルを抜いた音源（伴奏）に分けてから読み込みます。分けるには、無料のソフト Ultimate Vocal Remover（Windows と Mac）などを使います。歌声から音程の線（お手本）を作り、歌声と伴奏と一緒にこのブラウザに保存します。</p>
       <div class="sload">
         <label>曲名（空欄ならファイル名）<input type="text" id="newName"></label>
         <label class="file">歌声（ボーカルだけの音源）<input type="file" id="vocalFile" accept="audio/*"></label>
         <label class="file">伴奏（なくても可）<input type="file" id="backFile" accept="audio/*"></label>
-        <button id="makeMelody" class="primary">メロディを作って保存</button>
+        <button id="makeSong" class="primary">追加して保存</button>
       </div>
       <div id="makeStatus" class="mstatus"></div>
-      <details class="midiadd">
-        <summary>MIDI ファイルから作る</summary>
-        <div class="sload">
-          <label class="file">メロディ（MIDI ファイル）<input type="file" id="midiFile" accept=".mid,.midi,.kar,audio/midi,audio/x-midi"></label>
-          <label>メロディのトラック <select id="trackSel" disabled><option>未読み込み</option></select></label>
-        </div>
-      </details>
     </details>
     <div id="songInfo" class="sinfo"></div>
     <div class="transport">
@@ -93,33 +86,23 @@
     <div class="mixer">
       <label><span>伴奏</span><input id="backVol" type="range" min="0" max="1.5" step="0.05"><span id="backVolVal" class="vval"></span></label>
       <label><span>元の歌声</span><input id="vocalVol" type="range" min="0" max="1.5" step="0.05"><span id="vocalVolVal" class="vval"></span></label>
-      <label><span>ガイド</span><input id="guideVol" type="range" min="0" max="1" step="0.05"><span id="guideVolVal" class="vval"></span></label>
     </div>
     <details class="ssettings">
-    <summary>曲の設定（キー、正解の幅、ずれの補正）</summary>
-    <div class="grid">
-      <label>キー <select id="songKey"></select></label>
-      <label>正解の幅
-        <select id="songTol"><option value="50">±50 セント（カラオケ程度）</option><option value="25">±25 セント（厳しめ）</option></select>
-      </label>
-      <label class="check"><input id="octFree" type="checkbox"> オクターブ違いも正解にする</label>
-      <label class="check"><input id="guideOn" type="checkbox"> ガイドメロディを鳴らす</label>
-      <label>伴奏とメロディのずれ <span id="backOffsetVal"></span>
-        <input id="backOffset" type="range" min="-2000" max="2000" step="10"></label>
-      <label>タイミング補正 <span id="latencyVal"></span>
-        <input id="latency" type="range" min="0" max="500" step="10"></label>
-    </div>
-    <p class="snote">伴奏やガイドをスピーカーで鳴らすと、マイクがその音を拾って採点が狂います。イヤホンを使ってください。Bluetooth イヤホンは音の遅れが大きいので、緑の帯と自分の声の線が横にずれるときは「タイミング補正」を大きくしてください。</p>
+      <summary>曲の設定（正解の幅、タイミング補正）</summary>
+      <div class="grid">
+        <label>正解の幅
+          <select id="songTol"><option value="50">±50 セント（カラオケ程度）</option><option value="25">±25 セント（厳しめ）</option></select>
+        </label>
+        <label class="check"><input id="octFree" type="checkbox"> オクターブ違いも正解にする</label>
+        <label>タイミング補正 <span id="latencyVal"></span>
+          <input id="latency" type="range" min="0" max="500" step="10"></label>
+      </div>
+      <p class="snote">伴奏や元の歌声をスピーカーで鳴らすと、マイクがその音を拾って判定が狂います。イヤホンを使ってください。Bluetooth イヤホンは音の遅れが大きいので、白い線と自分の線が横にずれるときは「タイミング補正」を大きくしてください。</p>
     </details>
     <details class="lyricbox" id="lyricBox">
-      <summary>歌詞の入力</summary>
-      <p class="snote">歌詞の全文を貼り付けて「自動で割り当て」を押すと、漢字を読みがなに直し、一行ずつ音符に割り当てます。うまく合わない箇所は、下のフレーズごとの欄をひらがなで直してください（「きょ」「っ」のような小さい文字は前の文字と同じ音符）。右の数字は「文字数/音符数」で、そろうと緑になります。歌詞は自動で保存されます。</p>
-      <div class="lpaste">
-        <textarea id="lyricPaste" rows="5" placeholder="歌詞の全文をここに貼り付けて、「自動で割り当て」を押してください。漢字は読みがなに直して、一行ずつ音符に割り当てます。"></textarea>
-        <button id="lyricAuto" class="primary">自動で割り当て</button>
-        <div id="lyricStatus" class="mstatus"></div>
-      </div>
-      <div id="lyricRows"></div>
+      <summary>歌詞</summary>
+      <p class="snote">歌詞の全文を貼り付けると、再生中に今のあたりの行を強調して、自動でスクロールします。行の時刻は歌声のある時間の割合から見積もるので、多少ずれることがあります。行を押すと、その少し前から再生します。歌詞は自動で保存されます。</p>
+      <textarea id="lyricPaste" rows="8" placeholder="歌詞の全文をここに貼り付けてください。"></textarea>
     </details>
     <div id="songResult"></div>
   </details>
@@ -149,11 +132,13 @@
     </div>
   </section>
 
+  <div class="stage">
   <section class="graph-wrap">
-    <canvas id="graph"></canvas>
-    <div id="songLyrics" class="lyrics"></div>
-    <div id="hint" class="hint">「マイクを開始」を押して歌ってください。<br>左の鍵盤をタップすると、その音の基準音が鳴ります。</div>
-  </section>
+      <canvas id="graph"></canvas>
+      <div id="hint" class="hint">「マイクを開始」を押して歌ってください。<br>左の鍵盤をタップすると、その音の基準音が鳴ります。</div>
+    </section>
+    <section class="lyricview" id="lyricView" data-modes="song"></section>
+  </div>
 
   <details class="stats" id="stats" data-modes="free">
     <summary>今回の傾向 <span id="statsTime"></span></summary>
@@ -212,11 +197,9 @@
   <a href="https://github.com/niki0113/pitch-practice">GitHub</a>
 </footer>
 
-<script src="pitch.js?v=20261202e"></script>
-<script src="midi.js?v=20261202e"></script>
-<script src="melody.js?v=20261202e"></script>
-<script src="store.js?v=20261202e"></script>
-<script src="lyrics.js?v=20261202e"></script>
-<script src="app.js?v=20261202e"></script>
+<script src="pitch.js?v=20261202f"></script>
+<script src="melody.js?v=20261202f"></script>
+<script src="store.js?v=20261202f"></script>
+<script src="app.js?v=20261202f"></script>
 </body>
 </html>

@@ -1,20 +1,14 @@
-// ボーカルだけの音源から、歌のメロディ（音符の列）を自動で作る
+// ボーカルだけの音源から、元の歌声の音程の線（一定間隔ごとの音の高さ）を作る
 (function (global) {
   'use strict';
   const P = (typeof module !== 'undefined' && module.exports) ? require('./pitch.js') : global.Pitch;
 
   const TARGET_SR = 11025;   // 解析用に間引いたサンプリング周波数（歌声の基本周波数には十分）
   const WIN = 768;           // 解析窓（約 70 ms）
-  const HOP_SEC = 0.02;      // 解析間隔
-  const SWITCH = 0.8;        // 今の音からこれ以上（半音）離れた状態が続いたら、次の音とみなす
-  const SWITCH_FRAMES = 3;   // その状態がこのフレーム数（60 ms）続いたら切り替える
-  const GAP_FRAMES = 5;      // 無声がこのフレーム数（100 ms）続いたら音を切る（子音や推定の短い途切れはつなぐ）
-  const MIN_NOTE = 0.09;     // これより短い音は捨てる [秒]
-  const GLIDE_SPREAD = 1.2;  // 音の中で高さがこれ以上（半音）動き、
-  const GLIDE_MAX = 0.3;     // 長さがこれより短ければ、音のつなぎとして捨てる [秒]
-  const OUTLIER_SEMI = 7;    // 前後の音からこれより離れていて、
-  const OUTLIER_MAX = 0.3;   // 長さがこれより短ければ、誤りとして捨てる [秒]
-  const DIP_DB = 9;          // 音の途中でこれ以上音量が落ち込んだら、別の音として分ける [dB]
+  const HOP_SEC = 0.02;      // 線の点の間隔 [秒]
+  const OCT_CTX_SEC = 1.0;   // オクターブの誤りを判定するときに見る前後の範囲 [秒]
+  const JUMP = 1.5;          // 隣の点とこれ以上（半音）跳んだら、別の区間とみなす
+  const MIN_RUN = 3;         // これより短く途切れずに続く有声区間は雑音として捨てる（60 ms）
 
   const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; };
 
@@ -22,24 +16,22 @@
    * @param {Float32Array} mono  モノラルの波形
    * @param {number} sr          サンプリング周波数
    * @param {(p:number)=>void} [onProgress]  0..1 の進み具合
-   * @returns {Promise<Array<{midi:number,start:number,end:number}>>} midi は A4=440Hz 基準の整数
+   * @returns {Promise<{t0:number, hop:number, data:Float32Array}>}
+   *   i 番目の点の時刻は t0 + i * hop 秒。data は A4=440Hz 基準の音の高さ（半音単位の実数）で、声がなければ NaN
    */
-  async function extractMelody(mono, sr, onProgress) {
+  async function extractContour(mono, sr, onProgress) {
     // 1. 高い成分を落としてから間引く（かすれた声の息の成分を除くと、周期性が見えやすくなる）
     const f = Math.max(1, Math.round(sr / TARGET_SR)), sr2 = sr / f, n2 = Math.floor(mono.length / f);
     const lp = P.lowpass(mono, sr, P.VOICE.lowpassHz);
     const x = new Float32Array(n2);
     for (let i = 0; i < n2; i++) x[i] = lp[i * f];
 
-    // 2. 各フレームの音量と基本周波数
+    // 2. 各フレームの音量と音の高さ
     const hop = Math.round(sr2 * HOP_SEC), frames = Math.max(0, Math.floor((n2 - WIN) / hop) + 1);
-    const db = new Float32Array(frames), sdb = new Float32Array(frames), raw = new Array(frames).fill(null);
+    const db = new Float32Array(frames), raw = new Float32Array(frames).fill(NaN);
     let peak = -Infinity;
     for (let i = 0; i < frames; i++) {
       db[i] = P.rmsDb(x.subarray(i * hop, i * hop + WIN));
-      // 同じ高さの音が続くときの区切り（子音での音量の落ち込み）を見るための、短い窓の音量
-      const c = i * hop + WIN / 2;
-      sdb[i] = P.rmsDb(x.subarray(Math.max(0, c - 128), c + 128));
       if (db[i] > peak) peak = db[i];
     }
     const gate = Math.max(-55, peak - 35);
@@ -49,97 +41,108 @@
           { minFreq: 70, maxFreq: 1200, threshold: P.VOICE.threshold, fallback: P.VOICE.fallback });
         if (r && r.clarity > P.VOICE.minClarity) raw[i] = 69 + 12 * Math.log2(r.freq / 440);
       }
-      if (i % 250 === 0) { if (onProgress) onProgress(i / frames); await new Promise((r) => setTimeout(r, 0)); }
+      if (i % 250 === 0) { if (onProgress) onProgress(i / frames); await new Promise((res) => setTimeout(res, 0)); }
     }
 
-    // 3. 中央値フィルタ（有声フレームどうしで、一瞬のオクターブ誤りを消す）
-    const m = raw.map((v, i) => {
-      if (v === null) return null;
-      const w = [];
-      for (let j = i - 2; j <= i + 2; j++) if (j >= 0 && j < frames && raw[j] !== null) w.push(raw[j]);
-      return median(w);
-    });
-
-    // 4. 音符に区切る（今の音からの離れ方にヒステリシスを持たせ、ビブラートで細切れにならないようにする）
-    const tOf = (i) => (i * hop + WIN / 2) / sr2;
-    const segs = [];
-    let cur = null, away = [], gap = 0;
-    const close = () => { if (cur) segs.push(cur); cur = null; away = []; };
+    // 3. 中央値フィルタ（隣り合う 5 点）で、一瞬の推定誤りを消す
+    const out = new Float32Array(frames).fill(NaN);
     for (let i = 0; i < frames; i++) {
-      const v = m[i];
-      if (v === null) {
-        if (cur && ++gap >= GAP_FRAMES) close();
-        continue;
-      }
-      gap = 0;
-      if (!cur) { cur = { i0: i, i1: i, vals: [v], ref: Math.round(v) }; continue; }
-      if (Math.abs(v - cur.ref) >= SWITCH) {
-        away.push({ i, v });
-        if (away.length >= SWITCH_FRAMES) {
-          const nv = away.map((a) => a.v);
-          segs.push(cur);
-          cur = { i0: away[0].i, i1: i, vals: nv, ref: Math.round(median(nv)) };
-          away = [];
-        }
-        continue;
-      }
-      for (const a of away) { cur.vals.push(a.v); } // 一時的に離れただけなら今の音に含める
-      away = [];
-      cur.vals.push(v);
-      cur.i1 = i;
-      cur.ref = Math.round(median(cur.vals));
+      if (isNaN(raw[i])) continue;
+      const w = [];
+      for (let j = i - 2; j <= i + 2; j++) if (j >= 0 && j < frames && !isNaN(raw[j])) w.push(raw[j]);
+      out[i] = median(w);
     }
-    close();
 
-    // 5. 音の高さを確定し、短すぎる音を捨て、同じ高さで隙間なく続く音をつなぐ
-    // 音の高さが大きく動き続けている短い区間（語尾の落とし、しゃくり上げ）は、音符ではなく音のつなぎとして捨てる
-    const spread = (v) => { const s = v.slice().sort((a, b) => a - b); return s[Math.floor(s.length * 0.9)] - s[Math.floor(s.length * 0.1)]; };
-    let notes = segs.map((s) => ({ midi: Math.round(median(s.vals)), start: tOf(s.i0) - HOP_SEC / 2, end: tOf(s.i1) + HOP_SEC / 2, spread: spread(s.vals) }))
-      .filter((n) => n.end - n.start >= MIN_NOTE && !(n.spread > GLIDE_SPREAD && n.end - n.start < GLIDE_MAX));
-    // 前後の音（1 秒以内）がどちらも約 1 オクターブ離れている音は、オクターブを誤って推定したとみなして寄せる
-    // （声が重なるサビなどで、周期の 2 倍を拾って 1 オクターブ下に出ることがある）
-    const nearBy = (i) => [notes[i - 1], notes[i + 1]].filter((o) => o && Math.min(Math.abs(o.start - notes[i].end), Math.abs(notes[i].start - o.end)) < 1);
-    notes.forEach((n, i) => {
-      const nb = nearBy(i);
-      if (!nb.length) return;
-      const ds = nb.map((o) => o.midi - n.midi);
-      if (ds.every((d) => d >= 10 && d <= 14)) n.midi += 12;
-      else if (ds.every((d) => d <= -10 && d >= -14)) n.midi -= 12;
-    });
-    // 前後の音（1 秒以内）のどちらからも大きく離れた短い音は、推定の誤りとして捨てる
-    notes = notes.filter((n, i) => {
-      if (n.end - n.start >= OUTLIER_MAX) return true;
-      const near = [notes[i - 1], notes[i + 1]].filter((o) => o && Math.min(Math.abs(o.start - n.end), Math.abs(n.start - o.end)) < 1);
-      return !near.length || near.some((o) => Math.abs(o.midi - n.midi) <= OUTLIER_SEMI);
-    }).map(({ midi, start, end }) => ({ midi, start, end }));
-    const merged = [];
-    for (const n of notes) {
-      const p = merged[merged.length - 1];
-      if (p && p.midi === n.midi && n.start - p.end < 0.07) p.end = n.end;
-      else merged.push(n);
+    // 4. オクターブの誤りを、なめらかに続く区間ごとに直す。
+    //    声が重なるサビなどでは、周期の 2 倍や半分を拾い、0.2〜0.5 秒ほど丸ごと 1 オクターブずれることがある。
+    //    区間の中央値を、前後 1 秒にある他の区間の音（長さで重み付け）の中央値と比べ、約 1 オクターブ離れていれば寄せ、
+    //    なお大きく離れた短い区間は誤りとして捨てる
+    const runs = [];
+    for (let i = 0; i < frames;) {
+      if (isNaN(out[i])) { i++; continue; }
+      let j = i + 1;
+      while (j < frames && !isNaN(out[j]) && Math.abs(out[j] - out[j - 1]) < JUMP) j++;
+      runs.push({ i0: i, i1: j - 1, m: median(Array.from(out.subarray(i, j))) });
+      i = j;
     }
-    // 6. 一つの音の途中で音量が大きく落ち込んでいたら、そこで二つに分ける（同じ高さの音の連続）
-    const minF = Math.ceil(MIN_NOTE / HOP_SEC);
-    const fOf = (t) => Math.round((t * sr2 - WIN / 2) / hop);
-    const out = [];
-    const split = (n) => {
-      const i0 = Math.max(0, fOf(n.start)), i1 = Math.min(frames - 1, fOf(n.end));
-      let best = -1, depth = DIP_DB;
-      for (let k = i0 + minF; k <= i1 - minF; k++) {
-        if (sdb[k] > sdb[k - 1] || sdb[k] > sdb[k + 1]) continue;
-        let a = -Infinity, b = -Infinity;
-        for (let j = i0; j < k; j++) a = Math.max(a, sdb[j]);
-        for (let j = k + 1; j <= i1; j++) b = Math.max(b, sdb[j]);
-        const d = Math.min(a, b) - sdb[k];
-        if (d > depth) { depth = d; best = k; }
+    // まず、曲全体の中心の高さから 10 半音より離れた区間は、1 オクターブ寄せたほうが近ければ寄せる
+    const allVals = [];
+    for (const R of runs) for (let k = R.i0; k <= R.i1; k++) allVals.push(R.m);
+    const G = allVals.length ? median(allVals) : 60;
+    for (const R of runs) {
+      const d = R.m - G;
+      if (Math.abs(d) > 10 && Math.abs(d - 12 * Math.sign(d)) < Math.abs(d)) {
+        const sh = -12 * Math.sign(d);
+        R.m += sh;
+        for (let k = R.i0; k <= R.i1; k++) out[k] += sh;
       }
-      if (best < 0) { out.push(n); return; }
-      const t = tOf(best);
-      split({ midi: n.midi, start: n.start, end: t - HOP_SEC });
-      split({ midi: n.midi, start: t + HOP_SEC, end: n.end });
-    };
-    merged.forEach(split);
+    }
+    const ctxF = Math.round(OCT_CTX_SEC / HOP_SEC);
+    for (let pass = 0; pass < 2; pass++) {
+      for (let r = 0; r < runs.length; r++) {
+        const R = runs[r], c = (R.i0 + R.i1) / 2, vals = [];
+        for (let q = r - 1; q >= 0 && runs[q].i1 >= c - ctxF; q--) for (let k = runs[q].i0; k <= runs[q].i1; k++) vals.push(runs[q].m);
+        for (let q = r + 1; q < runs.length && runs[q].i0 <= c + ctxF; q++) for (let k = runs[q].i0; k <= runs[q].i1; k++) vals.push(runs[q].m);
+        if (!vals.length) continue;
+        const d = R.m - median(vals);
+        const long = (R.i1 - R.i0 + 1) * HOP_SEC >= 1.0;   // 長く安定して続く区間は正しいとみなして動かさない
+        const sh = !long && Math.abs(Math.abs(d) - 12) < 2.5 ? -12 * Math.sign(d) : 0;
+        if (sh) { R.m += sh; for (let k = R.i0; k <= R.i1; k++) out[k] += sh; }
+        else if (pass === 1 && Math.abs(d) > 9 && (R.i1 - R.i0 + 1) * HOP_SEC < 0.3) {
+          for (let k = R.i0; k <= R.i1; k++) out[k] = NaN;
+          R.m = NaN;
+        }
+      }
+      for (let r = runs.length - 1; r >= 0; r--) if (isNaN(runs[r].m)) runs.splice(r, 1);
+    }
+
+    // 5. ごく短い有声区間（息や子音の雑音）を捨てる
+    for (let i = 0; i < frames;) {
+      if (isNaN(out[i])) { i++; continue; }
+      let j = i;
+      while (j < frames && !isNaN(out[j])) j++;
+      if (j - i < MIN_RUN) for (let k = i; k < j; k++) out[k] = NaN;
+      i = j;
+    }
     if (onProgress) onProgress(1);
+    return { t0: WIN / 2 / sr2, hop: hop / sr2, data: out };
+  }
+
+  /**
+   * 音程の線を、声のあるまとまり（フレーズ）に区切る。gap 秒より長い無声で区切り、
+   * maxLen 秒より長いまとまりは、中で一番長い無声のところで分ける。minLen 秒未満のまとまりは捨てる
+   */
+  function phrasesOf(c, gap = 0.3, maxLen = 7, minLen = 0.3) {
+    const voiced = (i) => i >= 0 && i < c.data.length && !isNaN(c.data[i]);
+    const gapF = Math.round(gap / c.hop);
+    const segs = [];
+    let s = -1, last = -1;
+    for (let i = 0; i <= c.data.length; i++) {
+      if (voiced(i)) { if (s < 0) s = i; last = i; continue; }
+      if (s >= 0 && (i === c.data.length || i - last > gapF)) { segs.push([s, last]); s = -1; }
+    }
+    const out = [];
+    const split = (a, b) => {
+      if ((b - a + 1) * c.hop > maxLen) {
+        // 一番長い無声の切れ目を探す
+        let best = -1, bestLen = 0;
+        for (let i = a; i <= b;) {
+          if (voiced(i)) { i++; continue; }
+          let j = i;
+          while (j <= b && !voiced(j)) j++;
+          if (j - i > bestLen) { bestLen = j - i; best = i; }
+          i = j;
+        }
+        if (best > a && bestLen >= 2) {
+          let e = best - 1, n = best + bestLen;
+          split(a, e); split(n, b);
+          return;
+        }
+      }
+      const start = c.t0 + a * c.hop, end = c.t0 + (b + 1) * c.hop;
+      if (end - start >= minLen) out.push({ start, end });
+    };
+    for (const [a, b] of segs) split(a, b);
     return out;
   }
 
@@ -153,23 +156,7 @@
     return out;
   }
 
-  // ---- 歌詞を音符に割り当てる ----
-  const ATTACH = 'ゃゅょぁぃぅぇぉゎっャュョァィゥェォヮッ'; // 前の文字と同じ音符で歌う小さい文字
-  /**
-   * 歌詞を、音符に割り当てる単位に分ける。かなと漢字は一文字ずつ（拗音と促音は前の文字に付ける）、
-   * 英単語はひとまとまり、空白と句読点は無視する。
-   */
-  function splitLyric(text) {
-    const u = [];
-    for (const tok of (text || '').match(/[A-Za-z0-9']+|\S/gu) || []) {
-      if (/^[、。，．,.!！?？「」『』（）()・]$/.test(tok)) continue;
-      if (u.length && ATTACH.includes(tok)) u[u.length - 1] += tok;
-      else u.push(tok);
-    }
-    return u;
-  }
-
-  const api = { extractMelody, toMono, splitLyric };
+  const api = { extractContour, phrasesOf, toMono };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else global.Melody = api;
 })(this);

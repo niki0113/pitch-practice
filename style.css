@@ -227,6 +227,24 @@ body.sing .graph-wrap { flex: 1 1 0; height: auto; min-height: 0; }
 body.sing .lnow { font-size: 26px; }
 body.sing .lnext { font-size: 15px; }
 
+#lyricPaste { width: 100%; background: #121520; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font-size: 14px; line-height: 1.6; resize: vertical; font-family: inherit; margin-bottom: 8px; }
+.stage { display: flex; flex-direction: column; gap: 12px; flex: 1 0 auto; min-height: 0; }
+.lyricview { background: var(--panel); border-radius: 14px; padding: 10px 16px; height: 200px; overflow-y: auto; scroll-behavior: smooth; }
+.lyricview.empty { height: auto; }
+.lempty { font-size: 13px; color: var(--muted); margin: 0; }
+.lline { margin: 0; padding: 3px 0; font-size: 16px; line-height: 1.6; color: rgba(232, 234, 242, .5); cursor: pointer; }
+.lline.blank { height: .8em; padding: 0; }
+.lline.done { color: rgba(232, 234, 242, .3); }
+.lline.cur { color: var(--text); font-weight: 700; font-size: 19px; }
+body.sing .stage { flex: 1 1 0; }
+body.sing .lyricview { height: 26vh; flex: 0 0 auto; }
+body.sing .lyricview.empty { display: none; }
+body.sing .lline.cur { font-size: 22px; }
+@media (min-width: 900px) {
+  body.sing .stage { flex-direction: row; }
+  body.sing .lyricview { height: auto; width: 32%; }
+}
+
 footer { display: flex; justify-content: space-between; gap: 12px; padding: 6px 16px 10px; font-size: 12px; color: var(--muted); }
 footer a { color: var(--muted); }
 

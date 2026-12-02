@@ -782,169 +782,106 @@
   renderRangeRows();
   syncPracticeRange();
 
-  // ---- 曲で練習（ガイドメロディとの照合） ----
+  // ---- 曲で練習（元の歌声の音程の線との比較） ----
   const sui = {
-    box: $('songBox'), midi: $('midiFile'), track: $('trackSel'), vocalVol: $('vocalVol'),
-    info: $('songInfo'), play: $('songPlay'), pos: $('songPos'), time: $('songTimeTxt'), key: $('songKey'),
-    oct: $('octFree'), tol: $('songTol'), guide: $('guideOn'), guideVol: $('guideVol'), backVol: $('backVol'),
-    offset: $('backOffset'), offsetVal: $('backOffsetVal'), lat: $('latency'), latVal: $('latencyVal'),
-    result: $('songResult'), lyrics: $('songLyrics'),
+    box: $('songBox'), info: $('songInfo'), play: $('songPlay'), pos: $('songPos'), time: $('songTimeTxt'),
+    oct: $('octFree'), tol: $('songTol'), backVol: $('backVol'), vocalVol: $('vocalVol'),
+    lat: $('latency'), latVal: $('latencyVal'), result: $('songResult'),
+    lyricText: $('lyricPaste'), lyricView: $('lyricView'),
   };
-  const SS = Object.assign({ key: 0, octFree: true, tol: 50, guide: true, guideVol: 0.25, backVol: 0.8, backOffset: 0, latency: null, vocalVol: 0, lastId: null },
-    settings.song || {});
+  const SS = Object.assign({ octFree: true, tol: 50, backVol: 0.8, vocalVol: 0, latency: null, lastId: null }, settings.song || {});
   settings.song = SS;
 
-  let song = null;       // { name, notes:[{midi,start,end,lyric,brk,score}], phrases:[{i0,i1,start,end,text}], duration, backing, parsed }
-  let sp = { playing: false, pos: 0, ctxStart: 0, from: 0, src: null, backGain: null };
-  let guideOsc = null, guideGain = null, guideMaster = null, lastSongT = null;
-
-  function ensureGuide() {
-    ensureTone();
-    if (guideOsc) return;
-    guideOsc = audio.createOscillator();
-    guideOsc.type = 'triangle';
-    guideGain = audio.createGain();
-    guideGain.gain.value = 0;
-    guideMaster = audio.createGain();
-    guideMaster.gain.value = SS.guideVol;
-    guideOsc.connect(guideGain).connect(guideMaster).connect(audio.destination);
-    guideOsc.start();
-  }
+  // song: { id, name, contour:{t0,hop,data}, phrases:[{start,end,score}], vocal, backing, lyricsFull, lines:[{text,t}] }
+  let song = null;
+  let sp = { playing: false, pos: 0, ctxStart: 0, from: 0, srcs: [], backGain: null, vocalGain: null, stopAt: null };
+  let lastSongT = null;
 
   const fmt = (s) => { s = Math.max(0, s); return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
-  const latencySec = () => (SS.latency === null ? autoLatency() : SS.latency) / 1000;
+  const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function autoLatency() {
     if (!audio || !analyser) return 80;
     const out = ((audio.baseLatency || 0) + (audio.outputLatency || 0)) * 1000;
     const win = analyser.fftSize / 2 / audio.sampleRate * 1000;
     return Math.round((out + win + 20) / 10) * 10;
   }
+  const latencySec = () => (SS.latency === null ? autoLatency() : SS.latency) / 1000;
   const songTime = () => sp.playing ? audio.currentTime - sp.ctxStart + sp.from : sp.pos;
   const songClock = () => songTime() - (sp.playing ? latencySec() : 0); // 歌っている声が対応する曲の時刻
-  const target = (n) => n.midi + SS.key;
-
-  // -- 設定欄 --
-  for (let k = -12; k <= 12; k++) {
-    const o = document.createElement('option');
-    o.value = k; o.textContent = k === 0 ? '原曲' : (k > 0 ? '+' : '') + k;
-    sui.key.appendChild(o);
+  function songLength() {
+    if (!song) return 0;
+    return Math.max(song.vocal ? song.vocal.duration : 0, song.backing ? song.backing.duration : 0,
+      song.contour ? song.contour.t0 + song.contour.data.length * song.contour.hop : 0);
   }
+  /** 時刻 t の、元の歌声の音の高さ（なければ NaN） */
+  function refAt(t) {
+    const c = song && song.contour;
+    if (!c) return NaN;
+    const i = Math.round((t - c.t0) / c.hop);
+    return i >= 0 && i < c.data.length ? c.data[i] : NaN;
+  }
+
+  // -- 設定 --
   function syncSongControls() {
-    sui.key.value = SS.key; sui.oct.checked = SS.octFree; sui.tol.value = SS.tol; sui.guide.checked = SS.guide;
-    sui.guideVol.value = SS.guideVol; sui.backVol.value = SS.backVol; sui.vocalVol.value = SS.vocalVol; sui.offset.value = SS.backOffset;
-    sui.offsetVal.textContent = (SS.backOffset > 0 ? '+' : '') + SS.backOffset + ' ms';
+    sui.oct.checked = SS.octFree; sui.tol.value = SS.tol;
+    sui.backVol.value = SS.backVol; sui.vocalVol.value = SS.vocalVol;
+    $('backVolVal').textContent = Math.round(SS.backVol * 100) + '%';
+    $('vocalVolVal').textContent = Math.round(SS.vocalVol * 100) + '%';
     const lat = SS.latency === null ? autoLatency() : SS.latency;
     sui.lat.value = lat;
     sui.latVal.textContent = lat + ' ms' + (SS.latency === null ? '（自動）' : '');
   }
   syncSongControls();
-  const restartIfPlaying = () => { if (sp.playing) { const t = songTime(); songStop(false); songStart(t); } };
-  sui.key.onchange = () => { SS.key = Number(sui.key.value); save(); renderSongInfo(); restartIfPlaying(); };
   sui.oct.onchange = () => { SS.octFree = sui.oct.checked; save(); };
   sui.tol.onchange = () => { SS.tol = Number(sui.tol.value); save(); };
-  sui.guide.onchange = () => { SS.guide = sui.guide.checked; save(); restartIfPlaying(); };
   // 音量は再生中でもすぐ反映する
-  const volPct = (v) => Math.round(v * 100) + '%';
-  function syncVolLabels() {
-    $('backVolVal').textContent = volPct(SS.backVol);
-    $('vocalVolVal').textContent = volPct(SS.vocalVol);
-    $('guideVolVal').textContent = volPct(SS.guideVol);
-  }
-  sui.guideVol.oninput = () => {
-    SS.guideVol = Number(sui.guideVol.value); save(); syncVolLabels();
-    if (guideMaster) guideMaster.gain.value = SS.guideVol;
-  };
-  sui.vocalVol.oninput = () => { SS.vocalVol = Number(sui.vocalVol.value); save(); syncVolLabels(); if (sp.vocalGain) sp.vocalGain.gain.value = SS.vocalVol; };
-  sui.backVol.oninput = () => { SS.backVol = Number(sui.backVol.value); save(); syncVolLabels(); if (sp.backGain) sp.backGain.gain.value = SS.backVol; };
-  syncVolLabels();
-  sui.offset.oninput = () => { SS.backOffset = Number(sui.offset.value); save(); syncSongControls(); };
-  sui.offset.onchange = restartIfPlaying;
+  sui.backVol.oninput = () => { SS.backVol = Number(sui.backVol.value); save(); syncSongControls(); if (sp.backGain) sp.backGain.gain.value = SS.backVol; };
+  sui.vocalVol.oninput = () => { SS.vocalVol = Number(sui.vocalVol.value); save(); syncSongControls(); if (sp.vocalGain) sp.vocalGain.gain.value = SS.vocalVol; };
   sui.lat.oninput = () => { SS.latency = Number(sui.lat.value); save(); syncSongControls(); };
 
-  // -- 読み込み --
-  // フレーズの区切り：休符、歌詞の改行、長く伸ばす音（音の長さの中央値の 1.6 倍以上）の後ろ、16 音ごと
-  function buildPhrases(notes) {
-    const ph = [];
-    const durs = notes.map((n) => n.end - n.start).sort((a, b) => a - b);
-    const longNote = (durs[durs.length >> 1] || 0.5) * 1.6;
-    let i0 = 0;
-    for (let i = 1; i <= notes.length; i++) {
-      const prev = notes[i - 1];
-      const cut = i === notes.length || notes[i].start - prev.end > 0.3 || notes[i].brk ||
-        (prev.end - prev.start >= longNote && i - i0 >= 3) || i - i0 >= 16;
-      if (!cut) continue;
-      const seg = notes.slice(i0, i);
-      ph.push({ i0, i1: i - 1, start: seg[0].start, end: seg[seg.length - 1].end, text: seg.map((n) => n.lyric || '').join('') });
-      i0 = i;
-    }
-    return ph;
-  }
   // -- 曲の保存と読み込み --
   const lib = {
-    sel: $('songSel'), del: $('songDel'), add: $('addSong'), name: $('newName'), vocal: $('vocalFile'), back: $('backFile'),
-    make: $('makeMelody'), status: $('makeStatus'), lyrBox: $('lyricBox'), lyr: $('lyricRows'),
-    paste: $('lyricPaste'), auto: $('lyricAuto'), pasteStatus: $('lyricStatus'),
+    sel: $('songSel'), del: $('songDel'), rebuild: $('songRebuild'), add: $('addSong'), name: $('newName'),
+    vocal: $('vocalFile'), back: $('backFile'), make: $('makeSong'), status: $('makeStatus'), lyrBox: $('lyricBox'),
   };
-  const SAMPLE_ID = 'sample';
   let libLoaded = false, saveTimer = null;
 
-  function sampleRecord() {
-    // きらきら星（フランス民謡）。4 分音符 = 0.5 秒
-    const seq = 'C C G G A A G- F F E E D D C- G G F F E E D- G G F F E E D- C C G G A A G- F F E E D D C-';
-    const pcs = { C: 60, D: 62, E: 64, F: 65, G: 67, A: 69 }, name = { 60: 'ド', 62: 'レ', 64: 'ミ', 65: 'ファ', 67: 'ソ', 69: 'ラ' };
-    const notes = [];
-    let t = 1;
-    for (const tok of seq.split(' ')) {
-      const long = tok.endsWith('-'), m = pcs[tok[0]], d = long ? 1 : 0.5;
-      notes.push({ midi: m, start: t, end: t + d - 0.04, lyric: name[m] });
-      t += d;
-    }
-    return { id: SAMPLE_ID, name: 'サンプル：きらきら星', notes, lyrics: {} };
+  async function decodeBlob(b) {
+    if (!b) return null;
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    return audio.decodeAudioData(await b.arrayBuffer());
+  }
+  async function makeContour(vbuf, say) {
+    return Melody.extractContour(Melody.toMono(vbuf), vbuf.sampleRate, (p) => say('お手本の線を作成中… ' + Math.round(p * 100) + '%'));
   }
 
   function setSong(rec, buf) {
     if (sp.playing) songStop(false);
-    const notes = rec.notes.map((n) => ({ midi: n.midi, start: n.start, end: n.end, lyric: n.lyric || '', brk: !!n.brk, score: null }));
     song = {
-      id: rec.id, name: rec.name, notes, phrases: buildPhrases(notes), lyricsText: Object.assign({}, rec.lyrics || {}),
-      duration: notes.length ? notes[notes.length - 1].end : 0, backing: buf.backing || null, vocal: buf.vocal || null,
-      parsed: buf.parsed || null, lyricsFull: rec.lyricsFull || '',
+      id: rec.id, name: rec.name, contour: rec.contour, vocal: buf.vocal || null, backing: buf.backing || null,
+      lyricsFull: rec.lyricsFull || '',
     };
-    lib.paste.value = song.lyricsFull;
-    lib.pasteStatus.textContent = '';
-    applyLyrics();
+    song.phrases = Melody.phrasesOf(song.contour).map((p) => Object.assign(p, { score: null }));
+    buildLines();
+    sui.lyricText.value = song.lyricsFull;
     sp.pos = 0;
     sui.result.innerHTML = '';
     renderSongInfo();
-    renderLyricRows();
-    if (notes.length) viewCenter = notes.reduce((a, n) => a + target(n), 0) / notes.length;
+    renderLyricView();
+    // 曲の音域に合わせて縦軸を寄せる
+    const v = Array.from(song.contour.data).filter((x) => !isNaN(x)).sort((a, b) => a - b);
+    if (v.length) viewCenter = v[v.length >> 1];
     SS.lastId = rec.id;
     save();
   }
 
-  /** 入力された歌詞を、フレーズの音符に順に割り当てる。余った文字は最後の音符にまとめる */
-  function applyLyrics() {
-    for (const ph of song.phrases) {
-      const text = song.lyricsText[ph.i0];
-      if (text !== undefined) {
-        const u = Melody.splitLyric(text), cnt = ph.i1 - ph.i0 + 1;
-        for (let j = 0; j < cnt; j++) song.notes[ph.i0 + j].lyric = u[j] || '';
-        if (u.length > cnt) song.notes[ph.i1].lyric += u.slice(cnt).join('');
-      }
-      ph.text = song.notes.slice(ph.i0, ph.i1 + 1).map((n) => n.lyric).join('');
-    }
-  }
-
   async function saveCurrent() {
-    if (!song || !song.id || song.id === SAMPLE_ID) return;
+    if (!song || !song.id) return;
     const rec = await SongStore.get(song.id);
     if (!rec) return;
-    rec.notes = song.notes.map((n) => ({ midi: n.midi, start: n.start, end: n.end, lyric: n.lyric, brk: n.brk }));
-    rec.lyrics = song.lyricsText;
     rec.lyricsFull = song.lyricsFull;
     await SongStore.put(rec);
   }
-  const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => saveCurrent().catch((e) => console.error(e)), 600); };
 
   async function refreshLibrary(selectId) {
     let list = [];
@@ -953,52 +890,44 @@
     for (const s of list) {
       const o = document.createElement('option');
       o.value = s.id;
-      o.textContent = s.name + '（' + s.notes + ' 音' + (s.hasBacking ? '、伴奏あり' : '') + '）';
+      o.textContent = s.name + (s.hasBacking ? '' : '（伴奏なし）');
       lib.sel.appendChild(o);
     }
-    const o = document.createElement('option');
-    o.value = SAMPLE_ID; o.textContent = 'サンプル：きらきら星';
-    lib.sel.appendChild(o);
     lib.sel.value = selectId && [...lib.sel.options].some((x) => x.value === selectId) ? selectId : '';
-    lib.del.disabled = lib.rebuild.disabled = !lib.sel.value || lib.sel.value === SAMPLE_ID;
+    lib.del.disabled = lib.rebuild.disabled = !lib.sel.value;
   }
 
-  async function decodeBlob(b) {
-    if (!b) return null;
-    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    return audio.decodeAudioData(await b.arrayBuffer());
-  }
   async function loadSongById(id) {
-    lib.del.disabled = lib.rebuild.disabled = !id || id === SAMPLE_ID;
+    lib.del.disabled = lib.rebuild.disabled = !id;
     if (!id) return;
-    if (id === SAMPLE_ID) { setSong(sampleRecord(), {}); return; }
-    sui.info.textContent = '読み込み中…';
+    const say = (t) => { sui.info.textContent = t; };
+    say('読み込み中…');
     try {
       const rec = await SongStore.get(id);
       if (!rec) throw new Error('保存した曲が見つかりません');
+      if (!rec.vocal) throw new Error('この曲には歌声の音源がありません。削除して、歌声と伴奏から追加し直してください');
       const [vocal, backing] = await Promise.all([decodeBlob(rec.vocal), decodeBlob(rec.backing)]);
+      if (!rec.contour) { // 以前の版で追加した曲は、ここでお手本の線を作って保存する
+        rec.contour = await makeContour(vocal, say);
+        await SongStore.put(rec);
+      }
       setSong(rec, { vocal, backing });
     } catch (e) {
-      sui.info.textContent = '曲を読み込めませんでした：' + e.message;
+      say('曲を読み込めませんでした：' + e.message);
     }
   }
   lib.sel.onchange = () => loadSongById(lib.sel.value);
-  lib.rebuild = $('songRebuild');
   lib.rebuild.onclick = async () => {
     const id = lib.sel.value;
-    if (!id || id === SAMPLE_ID) return;
-    const rec = await SongStore.get(id);
-    if (!rec || !rec.vocal) { alert('この曲には歌声の音源が保存されていないため、作り直せません。'); return; }
-    if (Object.keys(rec.lyrics || {}).length && !confirm('メロディを作り直すと、入力した歌詞は消えます。よろしいですか？')) return;
+    if (!id) return;
     if (sp.playing) songStop(false);
     lib.rebuild.disabled = true;
     try {
+      const rec = await SongStore.get(id);
       const vbuf = song && song.id === id && song.vocal ? song.vocal : await decodeBlob(rec.vocal);
-      rec.notes = await Melody.extractMelody(Melody.toMono(vbuf), vbuf.sampleRate, (p) => { sui.info.textContent = 'メロディを作り直し中… ' + Math.round(p * 100) + '%'; });
-      rec.lyrics = {};
+      rec.contour = await makeContour(vbuf, (t) => { sui.info.textContent = t; });
       await SongStore.put(rec);
       setSong(rec, { vocal: vbuf, backing: song && song.id === id ? song.backing : await decodeBlob(rec.backing) });
-      await refreshLibrary(id);
     } catch (e) {
       sui.info.textContent = '作り直せませんでした：' + e.message;
     } finally {
@@ -1007,11 +936,11 @@
   };
   lib.del.onclick = async () => {
     const id = lib.sel.value;
-    if (!id || id === SAMPLE_ID) return;
+    if (!id) return;
     if (!confirm('「' + lib.sel.selectedOptions[0].textContent + '」を削除します。よろしいですか？')) return;
     if (sp.playing) songStop(false);
     await SongStore.remove(id);
-    if (song && song.id === id) { song = null; renderSongInfo(); renderLyricRows(); sui.result.innerHTML = ''; }
+    if (song && song.id === id) { song = null; renderSongInfo(); renderLyricView(); sui.result.innerHTML = ''; sui.lyricText.value = ''; }
     await refreshLibrary('');
   };
   // 曲の欄を初めて開いたときに、前回の曲を読み込む
@@ -1023,7 +952,7 @@
     if (lib.sel.value) loadSongById(lib.sel.value);
   });
 
-  // 歌声の音源からメロディを作って保存する
+  // 歌声と伴奏から曲を追加する
   lib.make.onclick = async () => {
     const vf = lib.vocal.files[0], bf = lib.back.files[0];
     if (!vf) { alert('歌声（ボーカルだけの音源）のファイルを選んでください。'); return; }
@@ -1032,147 +961,33 @@
     try {
       say('歌声のファイルを読み込み中…');
       const vbuf = await decodeBlob(vf);
-      const notes = await Melody.extractMelody(Melody.toMono(vbuf), vbuf.sampleRate, (p) => say('メロディを作成中… ' + Math.round(p * 100) + '%'));
-      if (notes.length < 3) throw new Error('歌声が見つかりませんでした。ボーカルだけの音源か確認してください');
+      const contour = await makeContour(vbuf, say);
+      if (Melody.phrasesOf(contour).length < 1) throw new Error('歌声が見つかりませんでした。ボーカルだけの音源か確認してください');
       let bbuf = null;
       if (bf) { say('伴奏のファイルを読み込み中…'); bbuf = await decodeBlob(bf); }
-      const name = lib.name.value.trim() || vf.name.replace(/\.[^.]+$/, '').replace(/[\s_\-(（]*(vocals?|ボーカル)[)）]?$/i, '');
-      const rec = { id: 's' + Date.now(), name, created: Date.now(), notes, lyrics: {}, vocal: vf, backing: bf || null };
+      const name = lib.name.value.trim() || vf.name.replace(/\.[^.]+$/, '').replace(/[\s_\-(（]*(vocals?|ボーカル)[)）]?$/i, '').replace(/^\d+_/, '');
+      const rec = { id: 's' + Date.now(), name, created: Date.now(), contour, lyricsFull: '', vocal: vf, backing: bf || null };
       say('保存中…');
       await SongStore.put(rec);
       await refreshLibrary(rec.id);
       setSong(rec, { vocal: vbuf, backing: bbuf });
-      say('「' + name + '」を保存しました（' + notes.length + ' 音）。次回からは上の一覧から選ぶだけで使えます。');
+      say('「' + name + '」を保存しました。次回からは上の一覧から選ぶだけで使えます。');
       lib.name.value = ''; lib.vocal.value = ''; lib.back.value = '';
-      lib.lyrBox.open = true;
       lib.add.open = false;
+      lib.lyrBox.open = true;
     } catch (e) {
       console.error(e);
-      say('作成できませんでした：' + e.message);
+      say('追加できませんでした：' + e.message);
     } finally {
       lib.make.disabled = false;
     }
   };
 
-  // MIDI から作る（メロディのトラックを選び直せる）
-  sui.midi.onchange = async () => {
-    const f = sui.midi.files[0];
-    if (!f) return;
-    try {
-      const parsed = Midi.parseMidi(await f.arrayBuffer());
-      const usable = parsed.tracks.filter((t) => !t.drums);
-      if (!usable.length) throw new Error('音符の入ったトラックが見つかりません');
-      const guess = Midi.guessMelodyTrack(parsed.tracks);
-      sui.track.innerHTML = '';
-      for (const t of usable) {
-        const o = document.createElement('option');
-        o.value = t.index;
-        o.textContent = (t.name || 'トラック ' + (t.index + 1)) + '（' + t.notes.length + ' 音）';
-        sui.track.appendChild(o);
-      }
-      sui.track.value = guess.index;
-      sui.track.disabled = false;
-      const bf = lib.back.files[0];
-      const notes = Midi.attachLyrics(Midi.toMonophonic(guess.notes), parsed.lyrics);
-      const rec = { id: 's' + Date.now(), name: lib.name.value.trim() || f.name.replace(/\.[^.]+$/, ''), created: Date.now(), notes, lyrics: {}, vocal: null, backing: bf || null };
-      await SongStore.put(rec);
-      await refreshLibrary(rec.id);
-      setSong(rec, { backing: await decodeBlob(bf), parsed });
-      lib.status.textContent = '「' + rec.name + '」を保存しました。メロディのトラックが違う場合は選び直してください。';
-    } catch (e) {
-      alert('MIDI ファイルを読み込めませんでした：' + e.message);
-    }
-  };
-  sui.track.onchange = () => {
-    if (!song || !song.parsed) return;
-    const tr = song.parsed.tracks.find((t) => t.index === Number(sui.track.value));
-    const notes = Midi.attachLyrics(Midi.toMonophonic(tr.notes), song.parsed.lyrics);
-    setSong({ id: song.id, name: song.name, notes, lyrics: {} }, { backing: song.backing, vocal: song.vocal, parsed: song.parsed });
-    saveCurrent();
-  };
-
-  // -- 歌詞の全文から自動で割り当てる --
-  lib.auto.onclick = async () => {
-    const text = lib.paste.value.trim();
-    if (!song || !song.notes.length) { alert('先に曲を選んでください。'); return; }
-    if (!text) { alert('歌詞の全文を貼り付けてください。'); return; }
-    const say = (t) => { lib.pasteStatus.textContent = t; };
-    lib.auto.disabled = true;
-    try {
-      let tk = null;
-      say('読みがなの辞書を読み込み中…（初回だけ約 18 MB をダウンロードします）');
-      try { tk = await Lyrics.loadTokenizer(); }
-      catch (e) { say('辞書を読み込めなかったので、ひらがなとカタカナだけで割り当てます。'); }
-      if (tk) say('割り当て中…');
-      await new Promise((r) => setTimeout(r, 0));
-      const r = Lyrics.assignLyrics(song.notes, text, tk);
-      const notes = song.notes.map((n, i) => ({ midi: n.midi, start: n.start, end: n.end, lyric: r.lyrics[i], brk: r.brk[i] }));
-      const was = sp.playing;
-      if (was) songStop(false);
-      setSong({ id: song.id, name: song.name, notes, lyrics: {}, lyricsFull: text }, { vocal: song.vocal, backing: song.backing, parsed: song.parsed });
-      await saveCurrent();
-      say(r.lines + ' 行のうち ' + r.matched + ' 行を割り当てました。ずれている箇所は、下のフレーズごとの欄で直せます。');
-    } catch (e) {
-      console.error(e);
-      say('割り当てられませんでした：' + e.message);
-    } finally {
-      lib.auto.disabled = false;
-    }
-  };
-
-  // -- 歌詞の入力 --
-  function renderLyricRows() {
-    if (!song || !song.notes.length) { lib.lyr.innerHTML = '<p class="empty">曲を選ぶと、フレーズごとの入力欄が出ます。</p>'; return; }
-    lib.lyr.innerHTML = '';
-    song.phrases.forEach((ph) => {
-      const row = document.createElement('div');
-      row.className = 'lrow';
-      const cnt = ph.i1 - ph.i0 + 1;
-      const btn = document.createElement('button');
-      btn.className = 'sub-btn lplay';
-      btn.textContent = '▶ ' + fmt(ph.start);
-      btn.title = 'このフレーズを聞く';
-      const inp = document.createElement('input');
-      inp.type = 'text';
-      inp.value = song.lyricsText[ph.i0] !== undefined ? song.lyricsText[ph.i0] : ph.text;
-      inp.placeholder = cnt + ' 音ぶんの歌詞';
-      const badge = document.createElement('span');
-      badge.className = 'lcount';
-      const upd = () => {
-        const u = Melody.splitLyric(inp.value).length;
-        badge.textContent = u + '/' + cnt;
-        badge.style.color = !u ? '' : u === cnt ? 'var(--good)' : 'var(--ok)';
-      };
-      upd();
-      inp.oninput = () => { song.lyricsText[ph.i0] = inp.value; applyLyrics(); upd(); saveSoon(); renderSongInfo(); };
-      btn.onclick = () => previewPhrase(ph);
-      row.append(btn, inp, badge);
-      lib.lyr.appendChild(row);
-    });
-  }
-  function previewPhrase(ph) {
-    if (sp.playing) songStop(false);
-    ensureGuide();
-    songStart(Math.max(0, ph.start - 0.4));
-    sp.stopAt = ph.end + 0.3;
-  }
-
-  function songLength() {
-    if (!song) return 0;
-    return Math.max(song.duration || 0, song.backing ? song.backing.duration + SS.backOffset / 1000 : 0,
-      song.vocal ? song.vocal.duration : 0);
-  }
   function renderSongInfo() {
-    if (!song) { sui.info.textContent = ''; return; }
-    const ns = song.notes || [];
-    const parts = [];
-    if (ns.length) {
-      const lo = Math.min(...ns.map(target)), hi = Math.max(...ns.map(target));
-      parts.push((song.name || '曲') + '：' + ns.length + ' 音、音域 ' + keyLabel(lo) + ' 〜 ' + keyLabel(hi) +
-        (ns.some((n) => n.lyric) ? '、歌詞あり' : '、歌詞なし'));
-    } else parts.push('メロディがありません');
-    if (song.backing) parts.push('伴奏あり' + (SS.key !== 0 ? '（伴奏のキーは変わりません）' : ''));
-    sui.info.textContent = parts.join('　');
+    if (!song) { sui.info.textContent = ''; sui.pos.max = 1; updateTimeText(); return; }
+    const v = Array.from(song.contour.data).filter((x) => !isNaN(x)).sort((a, b) => a - b);
+    const lo = v.length ? Math.round(v[Math.floor(v.length * 0.02)]) : 0, hi = v.length ? Math.round(v[Math.floor(v.length * 0.98)]) : 0;
+    sui.info.textContent = song.name + '：音域 ' + keyLabel(lo) + ' 〜 ' + keyLabel(hi) + (song.backing ? '' : '、伴奏なし');
     sui.pos.max = Math.max(1, songLength());
     updateTimeText();
   }
@@ -1182,63 +997,121 @@
     if (document.activeElement !== sui.pos) sui.pos.value = t;
   }
 
+  // -- 歌詞：全文を表示し、歌声のある時間の進み具合から今の行を見積もる --
+  /**
+   * 各行の始まりの時刻を見積もる。行の重み（文字数。漢字は 2 拍ほどなので 1.7 倍）の累積割合が、
+   * 歌声のある時間の累積割合と同じになる時刻を、その行の始まりとする。間奏は歌声がないので自然に飛ばせる
+   */
+  function buildLines() {
+    const raw = (song.lyricsFull || '').split(/\r?\n/);
+    const weight = (l) => [...l.replace(/[\s、。，．,.!！?？「」『』（）()・…〜~"'“”‘’]/g, '')]
+      .reduce((a, ch) => a + (/[一-鿿々]/.test(ch) ? 1.7 : /[A-Za-z]/.test(ch) ? 0.4 : 1), 0);
+    // 前奏の雑音などを数えないよう、フレーズの中の歌声だけを数える
+    const c = song.contour, cum = [], inPh = new Uint8Array(c.data.length);
+    for (const p of song.phrases) {
+      for (let i = Math.max(0, Math.round((p.start - c.t0) / c.hop)); i < Math.min(c.data.length, Math.round((p.end - c.t0) / c.hop)); i++) inPh[i] = 1;
+    }
+    const voicedAt = (i) => inPh[i] && !isNaN(c.data[i]);
+    let acc = 0;
+    for (let i = 0; i < c.data.length; i++) { if (voicedAt(i)) acc += c.hop; cum.push(acc); }
+    const total = raw.reduce((a, l) => a + weight(l), 0);
+    let w = 0, j = 0;
+    song.lines = raw.map((text) => {
+      const wt = weight(text);
+      let t = null;
+      if (wt > 0 && total > 0 && acc > 0) {
+        const target = w / total * acc;
+        while (j < cum.length - 1 && cum[j] < target) j++;
+        // 歌声のある点まで進めて、行の頭を声の出だしに合わせる
+        let k = j;
+        while (k < c.data.length - 1 && !voicedAt(k)) k++;
+        t = c.t0 + k * c.hop;
+      }
+      w += wt;
+      return { text, t };
+    });
+  }
+  function currentLine(t) {
+    let k = -1;
+    song.lines.forEach((l, i) => { if (l.t !== null && l.t <= t + 0.6) k = i; }); // 少し早めに次の行へ進める
+    return k;
+  }
+  let lyricCur = -2;
+  function renderLyricView() {
+    const v = sui.lyricView;
+    lyricCur = -2;
+    if (!song || !song.lines.some((l) => l.text.trim())) {
+      v.innerHTML = '<p class="lempty">「歌詞」の欄に歌詞の全文を貼り付けると、ここに表示されます。</p>';
+      v.classList.add('empty');
+      return;
+    }
+    v.classList.remove('empty');
+    v.innerHTML = song.lines.map((l, i) => '<p class="lline' + (l.text.trim() ? '' : ' blank') + '" data-k="' + i + '">' +
+      (l.text.trim() ? escapeHtml(l.text) : '&nbsp;') + '</p>').join('');
+    v.querySelectorAll('.lline').forEach((el) => {
+      el.onclick = async () => {
+        const l = song.lines[Number(el.dataset.k)];
+        if (l.t === null) return;
+        if (sp.playing) { songStop(false); songStart(Math.max(0, l.t - 1)); enterSing(); }
+        else { sp.pos = Math.max(0, l.t - 1); updateTimeText(); updateLyricView(true); }
+      };
+    });
+    updateLyricView(true);
+  }
+  function updateLyricView(force) {
+    if (!song || !song.lines) return;
+    const k = currentLine(songClock());
+    if (k === lyricCur && !force) return;
+    lyricCur = k;
+    const v = sui.lyricView;
+    v.querySelectorAll('.lline').forEach((el, i) => {
+      el.classList.toggle('cur', i === k);
+      el.classList.toggle('done', i < k);
+    });
+    const el = v.querySelector('.lline.cur');
+    if (el) v.scrollTo({ top: el.offsetTop - v.clientHeight / 2 + el.clientHeight / 2, behavior: force ? 'auto' : 'smooth' });
+    else if (k < 0) v.scrollTo({ top: 0 });
+  }
+  sui.lyricText.oninput = () => {
+    if (!song) return;
+    song.lyricsFull = sui.lyricText.value;
+    buildLines();
+    renderLyricView();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => saveCurrent().catch((e) => console.error(e)), 600);
+  };
+
   // -- 再生 --
   function songStart(from) {
-    if (!song || !song.notes || (!song.notes.length && !song.backing)) return;
-    ensureGuide();
+    if (!song) return;
+    ensureTone();
     from = Math.max(0, Math.min(from, songLength() - 0.1));
     const t0 = audio.currentTime + 0.15;
-    sp = { playing: true, ctxStart: t0, from, pos: from, src: null, backGain: null, vocalSrc: null, vocalGain: null, stopAt: null };
-    // ここから先の音符の採点をやり直す
-    for (const n of song.notes) if (n.end > from) n.score = null;
-    if (song.backing) {
+    sp = { playing: true, ctxStart: t0, from, pos: from, srcs: [], backGain: null, vocalGain: null, stopAt: null };
+    // ここから先のフレーズの採点をやり直す
+    for (const p of song.phrases) if (p.end > from) p.score = null;
+    const play = (buf, vol) => {
       const src = audio.createBufferSource(), gn = audio.createGain();
-      src.buffer = song.backing;
-      gn.gain.value = SS.backVol;
+      src.buffer = buf; gn.gain.value = vol;
       src.connect(gn).connect(audio.destination);
-      const bt = from - SS.backOffset / 1000; // 伴奏を遅らせる設定なら、伴奏の位置は曲の時刻より手前
-      if (bt >= 0) src.start(t0, bt); else src.start(t0 - bt, 0);
-      sp.src = src; sp.backGain = gn;
-    }
-    if (song.vocal) {
-      // 元の歌声（メロディを作った音源）。メロディと同じ時刻で鳴らす
-      const src = audio.createBufferSource(), gn = audio.createGain();
-      src.buffer = song.vocal;
-      gn.gain.value = SS.vocalVol;
-      src.connect(gn).connect(audio.destination);
-      src.start(t0, Math.min(from, song.vocal.duration));
-      sp.vocalSrc = src; sp.vocalGain = gn;
-    }
-    const gp = guideGain.gain;
-    gp.cancelScheduledValues(0);
-    gp.setValueAtTime(0, audio.currentTime);
-    if (SS.guide) {
-      for (const n of song.notes) {
-        if (n.end <= from) continue;
-        const s = t0 + Math.max(0, n.start - from), e = t0 + (n.end - from);
-        guideOsc.frequency.setValueAtTime(midiToFreq(target(n)), s);
-        gp.setValueAtTime(0, s);
-        gp.linearRampToValueAtTime(1, s + 0.015);
-        gp.setValueAtTime(1, Math.max(s + 0.02, e - 0.03));
-        gp.linearRampToValueAtTime(0, e);
-      }
-    }
+      src.start(t0, Math.min(from, buf.duration));
+      sp.srcs.push(src);
+      return gn;
+    };
+    if (song.backing) sp.backGain = play(song.backing, SS.backVol);
+    if (song.vocal) sp.vocalGain = play(song.vocal, SS.vocalVol);
     lastSongT = null;
     syncSongControls();
     sui.play.textContent = '停止';
     sui.play.classList.add('stop');
     sui.box.classList.add('playing');
-    // グラフが画面外なら見える位置までスクロールする
-    const gr = document.querySelector('.graph-wrap').getBoundingClientRect();
-    if (gr.bottom > window.innerHeight || gr.top < 0) document.querySelector('.graph-wrap').scrollIntoView({ behavior: 'smooth', block: 'end' });
   }
   function songStop(showResult) {
     if (!sp.playing) return;
     exitSing();
     const t = songTime();
-    for (const x of [sp.src, sp.vocalSrc]) if (x) { try { x.stop(); } catch (e) { /* 既に止まっている */ } }
-    if (guideGain) { guideGain.gain.cancelScheduledValues(0); guideGain.gain.setValueAtTime(0, audio.currentTime); }
-    sp = { playing: false, pos: Math.min(t, songLength()), ctxStart: 0, from: 0, src: null, backGain: null };
+    for (const x of sp.srcs) { try { x.stop(); } catch (e) { /* 既に止まっている */ } }
+    sp = { playing: false, pos: Math.min(t, songLength()), ctxStart: 0, from: 0, srcs: [], backGain: null, vocalGain: null, stopAt: null };
     sui.play.textContent = '再生';
     sui.play.classList.remove('stop');
     sui.box.classList.remove('playing');
@@ -1250,8 +1123,8 @@
   }
   sui.play.onclick = async () => {
     if (sp.playing) { songStop(true); return; }
-    if (!song || !song.notes || !song.notes.length) { alert('先に曲を選ぶか、「曲を追加」から曲を作ってください。'); return; }
-    ensureGuide();
+    if (!song) { alert('先に曲を選ぶか、「曲を追加」から曲を追加してください。'); return; }
+    ensureTone();
     if (practice) endPractice(false);
     if (measure) endMeasure();
     if (!running) { await start(); if (!running) return; }
@@ -1259,131 +1132,101 @@
     songStart(sp.pos);
     enterSing();
   };
-  sui.pos.oninput = () => { if (!sp.playing) { sp.pos = Number(sui.pos.value); updateTimeText(); } };
-  sui.pos.onchange = () => { if (sp.playing) { songStop(false); songStart(Number(sui.pos.value)); } };
+  sui.pos.oninput = () => { if (!sp.playing) { sp.pos = Number(sui.pos.value); updateTimeText(); updateLyricView(true); } };
+  sui.pos.onchange = () => { if (sp.playing) { songStop(false); songStart(Number(sui.pos.value)); enterSing(); } };
 
-  /** 歌った時刻 t に鳴っているはずの音符の番号（なければ -1） */
-  function noteAt(t) {
-    const ns = song.notes;
-    let lo = 0, hi = ns.length - 1, ans = -1;
-    while (lo <= hi) { const mid = (lo + hi) >> 1; if (ns[mid].start <= t) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
-    return ans >= 0 && t < ns[ans].end ? ans : -1;
+  // -- 採点：元の歌声の線との近さ --
+  const TIME_TOL = 0.1;  // 歌い出しの早い、遅いをこの秒数まで許す
+  /** 時刻 t の前後 TIME_TOL 秒にある元の歌声の点のうち、m に一番近い点との差（半音）。オクターブ違いを許すなら折り返す */
+  function nearestRef(t, m) {
+    const c = song.contour, k = Math.round(TIME_TOL / c.hop), i0 = Math.round((t - c.t0) / c.hop);
+    let best = NaN, ref = NaN;
+    for (let i = i0 - k; i <= i0 + k; i++) {
+      if (i < 0 || i >= c.data.length || isNaN(c.data[i])) continue;
+      let d = m - c.data[i];
+      if (SS.octFree) d -= 12 * Math.round(d / 12);
+      if (isNaN(best) || Math.abs(d) < Math.abs(best)) { best = d; ref = c.data[i]; }
+    }
+    return { d: best, ref };
   }
-  /** 目標との差（半音）。オクターブ違いを許すなら最も近いオクターブに折り返す */
-  function diffTo(m, n) {
-    let d = m - target(n);
-    if (SS.octFree) d -= 12 * Math.round(d / 12);
-    return d;
+  function phraseAt(t) {
+    const ph = song.phrases;
+    let lo = 0, hi = ph.length - 1, ans = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (ph[mid].start <= t) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+    if (ans >= 0 && t < ph[ans].end + TIME_TOL) return ans;
+    if (ans + 1 < ph.length && ph[ans + 1].start - TIME_TOL <= t) return ans + 1;
+    return -1;
   }
-
-  /** 曲の再生中に、今歌うべき音（オクターブ違いを許すなら m に近いオクターブ）。なければ null */
+  /** 曲の再生中に、今歌うべき高さ（オクターブ違いを許すなら m に近いオクターブ）。なければ null */
   function songGuideNow(m) {
-    if (!sp.playing || !song || !song.notes.length) return null;
-    const i = noteAt(songClock());
-    if (i < 0) return null;
-    return m - diffTo(m, song.notes[i]);
+    if (!sp.playing || !song) return null;
+    const r = refAt(songClock());
+    if (isNaN(r)) return null;
+    let d = m - r;
+    if (SS.octFree) d -= 12 * Math.round(d / 12);
+    return m - d;
   }
-
-  const TIME_TOL = 0.12;  // 歌い出しが早い、遅いのずれをこの秒数まで許す
-  const scoreOf = (n) => n.score || (n.score = { total: 0, voiced: 0, hit: 0, near: 0, sum: 0 });
-  /** 時刻 t の前後 w 秒にかかる音符の番号 */
-  function notesNear(t, w) {
-    const ns = song.notes, out = [];
-    let lo = 0, hi = ns.length - 1, k = -1;
-    while (lo <= hi) { const mid = (lo + hi) >> 1; if (ns[mid].start <= t + w) { k = mid; lo = mid + 1; } else hi = mid - 1; }
-    for (; k >= 0 && out.length < 4; k--) if (ns[k].end >= t - w) out.push(k); else if (ns[k].end < t - w - 2) break;
-    return out;
-  }
-  /** 音符の判定。ほとんど声を出していなければ不正解、出していればその時間の半分以上が目標の幅に入っていれば正解 */
-  function noteHit(n) {
-    const s = n.score;
-    if (!s || s.total <= 0.05) return null;
-    return s.voiced >= 0.3 * s.total && s.hit >= 0.5 * s.voiced;
-  }
-
   function songScoreStep(now) {
-    if (!sp.playing || !song || !song.notes.length) return;
+    if (!sp.playing || !song) return;
     const t = songClock();
     const dt = lastSongT === null ? 0 : Math.max(0, Math.min(0.05, t - lastSongT));
     lastSongT = t;
+    const k = phraseAt(t);
     const h = history[history.length - 1];
-    const i = noteAt(t);
-    if (i >= 0) scoreOf(song.notes[i]).total += dt;
+    if (k < 0) { if (h && h.midi !== null) h.song = { midi: h.midi, hit: null }; return; }
+    const sc = song.phrases[k].score || (song.phrases[k].score = { ref: 0, both: 0, hit: 0, near: 0, sum: 0 });
+    if (!isNaN(refAt(t))) sc.ref += dt;
     if (current === null) return;
-    // 前後 TIME_TOL 秒にかかる音符のうち、いちばん近い高さの音符と比べる
-    let best = -1, bd = Infinity;
-    for (const k of notesNear(t, TIME_TOL)) {
-      const d = diffTo(current, song.notes[k]);
-      if (Math.abs(d) < Math.abs(bd)) { bd = d; best = k; }
-    }
-    if (best < 0) { if (h) h.song = { midi: h.midi, hit: null }; return; }
-    const sc = scoreOf(song.notes[i >= 0 ? i : best]);
-    sc.voiced += dt;
-    const hit = Math.abs(bd * 100) <= SS.tol;
+    const { d, ref } = nearestRef(t, current);
+    if (isNaN(d)) { if (h) h.song = { midi: h.midi, hit: null }; return; }
+    sc.both += dt;
+    const hit = Math.abs(d * 100) <= SS.tol;
     if (hit) sc.hit += dt;
-    if (Math.abs(bd) <= 1) { sc.near += dt; sc.sum += bd * 100 * dt; }
-    if (h) h.song = { midi: target(song.notes[best]) + bd, hit };   // 軌跡はガイドと同じオクターブに寄せて描く
+    if (Math.abs(d) <= 1) { sc.near += dt; sc.sum += d * 100 * dt; }
+    if (h) h.song = { midi: ref + d, hit };   // 自分の線は、元の歌声と同じオクターブに寄せて描く
   }
 
   function songTick() {
     if (!sp.playing) return;
     updateTimeText();
-    renderLyrics();
-    if (sp.stopAt !== null && sp.stopAt !== undefined && songTime() > sp.stopAt) songStop(false);
-    else if (songTime() > songLength() + 0.5) songStop(true);
+    updateLyricView(false);
+    if (sp.stopAt !== null && songTime() > sp.stopAt) songStop(false);
+    else if (songTime() > songLength() + 0.3) songStop(true);
   }
-
-  function renderLyrics() {
-    if (!song || !song.phrases.length || !song.notes.some((n) => n.lyric)) { sui.lyrics.innerHTML = ''; return; }
-    const t = songClock();
-    let k = song.phrases.findIndex((p) => t < p.end + 0.3);
-    if (k < 0) { sui.lyrics.innerHTML = ''; return; }
-    const ph = song.phrases[k], next = song.phrases[k + 1];
-    let html = '<div class="lnow">';
-    for (let i = ph.i0; i <= ph.i1; i++) {
-      const n = song.notes[i];
-      if (!n.lyric) continue;
-      html += '<span class="' + (t >= n.start ? 'sung' : '') + '">' + escapeHtml(n.lyric) + '</span>';
-    }
-    html += '</div><div class="lnext">' + (next ? escapeHtml(next.text) : '') + '</div>';
-    if (html !== sui.lyrics.dataset.last) { sui.lyrics.innerHTML = html; sui.lyrics.dataset.last = html; }
-  }
-  const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
   // -- 結果 --
-  function sumScores(ns) {
-    const s = { total: 0, voiced: 0, hit: 0, near: 0, sum: 0 };
-    for (const n of ns) if (n.score) for (const k in s) s[k] += n.score[k];
+  function sumScores(list) {
+    const s = { ref: 0, both: 0, hit: 0, near: 0, sum: 0 };
+    for (const p of list) if (p.score) for (const k in s) s[k] += p.score[k];
     return s;
   }
-  /** 正解だった音符の長さの割合 */
-  function accuracyOf(ns) {
-    let all = 0, ok = 0;
-    for (const n of ns) { const h = noteHit(n); if (h === null) continue; all += n.score.total; if (h) ok += n.score.total; }
-    return all > 0 ? ok / all : 0;
+  function lineAtTime(t) {
+    let k = -1;
+    (song.lines || []).forEach((l, i) => { if (l.t !== null && l.t <= t + 0.3) k = i; });
+    return k >= 0 ? song.lines[k].text.trim() : '';
   }
   function renderSongResult() {
-    const scored = song.notes.filter((n) => n.score && n.score.total > 0.05);
+    const scored = song.phrases.filter((p) => p.score && p.score.ref > 0.2);
     if (!scored.length) { sui.result.innerHTML = ''; return; }
     const s = sumScores(scored);
-    const acc = Math.round(accuracyOf(scored) * 100), vo = Math.round(Math.min(1, s.voiced / s.total) * 100);
+    const acc = s.both > 0 ? Math.round(s.hit / s.both * 100) : 0, vo = Math.round(Math.min(1, s.both / s.ref) * 100);
     const dev = s.near > 0 ? Math.round(s.sum / s.near) : 0;
     let html = '<div class="stat-cards">' +
-      '<div class="card"><div class="k">音程正確率</div><div class="v">' + acc + '%</div></div>' +
+      '<div class="card"><div class="k">元の歌声との一致率</div><div class="v">' + acc + '%</div></div>' +
       '<div class="card"><div class="k">声を出せていた割合</div><div class="v">' + vo + '%</div></div>' +
       '<div class="card"><div class="k">平均のずれ</div><div class="v">' + (dev > 0 ? '+' : '') + dev + '<span class="u">セント</span>' +
       '<div class="tend">' + (dev > 5 ? 'やや高め' : dev < -5 ? 'やや低め' : 'ほぼ中央') + '</div></div></div></div>';
-    html += '<p class="punit">音程正確率は、音符ごとに、声を出していた時間の半分以上が目標の ±' + SS.tol + ' セント以内なら正解として、' +
-      '正解だった音符の長さの割合を出しています（歌い出しの早い、遅いは ±' + TIME_TOL + ' 秒まで許し、ほとんど声を出していない音符は不正解）。</p>';
-    html += '<div class="nhead"><span>フレーズごとの音程正確率（押すとその少し前から再生）</span></div><div class="phrases">';
+    html += '<p class="punit">一致率は、元の歌声と自分の声が両方出ていた時間のうち、元の歌声の ±' + SS.tol +
+      ' セント以内で歌えていた時間の割合です（歌い出しの早い、遅いは ±' + TIME_TOL + ' 秒まで許します）。カラオケの採点とは計算が違うので目安です。</p>';
+    html += '<div class="nhead"><span>フレーズごとの一致率（押すとその少し前から再生）</span></div><div class="phrases">';
     song.phrases.forEach((ph, k) => {
-      const ns = song.notes.slice(ph.i0, ph.i1 + 1).filter((n) => n.score && n.score.total > 0.05);
-      if (!ns.length) return;
-      const q = sumScores(ns), a = accuracyOf(ns), d = q.near > 0 ? q.sum / q.near : 0;
-      const col = a >= 0.7 ? 'var(--good)' : a >= 0.4 ? 'var(--ok)' : 'var(--bad)';
+      if (!ph.score || ph.score.ref <= 0.2) return;
+      const q = ph.score, a = q.both > 0 ? q.hit / q.both : 0, d = q.near > 0 ? q.sum / q.near : 0;
+      const col = q.both < q.ref * 0.3 ? 'var(--muted)' : a >= 0.7 ? 'var(--good)' : a >= 0.4 ? 'var(--ok)' : 'var(--bad)';
+      const label = lineAtTime(ph.start) || '（歌詞なし）';
       html += '<button class="phrase" data-k="' + k + '"><span class="ptime">' + fmt(ph.start) + '</span>' +
-        '<span class="ptext">' + escapeHtml(ph.text || '（歌詞なし）') + '</span>' +
-        '<span class="pacc" style="color:' + col + '">' + Math.round(a * 100) + '%</span>' +
+        '<span class="ptext">' + escapeHtml(label) + '</span>' +
+        '<span class="pacc" style="color:' + col + '">' + (q.both < q.ref * 0.3 ? '－' : Math.round(a * 100) + '%') + '</span>' +
         '<span class="pdev">' + (Math.round(d) > 0 ? '+' : '') + Math.round(d) + '</span></button>';
     });
     html += '</div>';
@@ -1401,38 +1244,42 @@
 
   // -- グラフ（曲モード） --
   const NOW_RATIO = 0.35; // 現在時刻の縦線を、左端から何割の位置に置くか
-  function songView() { return mode === 'song' && !!(song && song.notes && song.notes.length); }
+  function songView() { return mode === 'song' && !!(song && song.contour); }
   function songFollow() {
-    if (!song || !song.notes.length) return;
-    const t = songClock(), sec = settings.window;
-    const vis = song.notes.filter((n) => n.end > t - sec * NOW_RATIO && n.start < t + sec * (1 - NOW_RATIO));
-    if (!vis.length) return;
-    const mid = (Math.min(...vis.map(target)) + Math.max(...vis.map(target))) / 2;
-    viewCenter += (mid - viewCenter) * 0.06;
+    const t = songClock(), sec = settings.window, c = song.contour;
+    const i0 = Math.max(0, Math.floor((t - sec * NOW_RATIO - c.t0) / c.hop)), i1 = Math.min(c.data.length - 1, Math.ceil((t + sec * (1 - NOW_RATIO) - c.t0) / c.hop));
+    let lo = Infinity, hi = -Infinity;
+    for (let i = i0; i <= i1; i++) { const v = c.data[i]; if (!isNaN(v)) { if (v < lo) lo = v; if (v > hi) hi = v; } }
+    if (lo > hi) return;
+    viewCenter += ((lo + hi) / 2 - viewCenter) * 0.06;
   }
   function drawSongLayer(now, plotW) {
-    const sec = settings.window, pps = plotW / sec, t = songClock();
+    const sec = settings.window, pps = plotW / sec, t = songClock(), c = song.contour;
     const nowX = KEY_W + plotW * NOW_RATIO, ps = pxPerSemi();
-    // ガイドの音符
-    for (const n of song.notes) {
-      const x0 = nowX + (n.start - t) * pps, x1 = nowX + (n.end - t) * pps;
-      if (x1 < KEY_W || x0 > W) continue;
-      const y = midiToY(target(n)), h = Math.max(4, ps * 0.62);
-      let fill = 'rgba(255,255,255,.16)';
-      const judged = n.end < t - TIME_TOL ? noteHit(n) : null;
-      if (judged !== null) fill = judged ? 'rgba(61,220,151,.45)' : 'rgba(255,107,107,.40)'; else if (n.start <= t && t < n.end) fill = 'rgba(255,255,255,.32)';
-      g.fillStyle = fill;
-      roundRect(Math.max(KEY_W, x0), y - h / 2, Math.min(W, x1) - Math.max(KEY_W, x0), h, Math.min(4, h / 2));
-      if (n.lyric && x0 >= KEY_W - 2) {
-        g.fillStyle = 'rgba(232,234,242,.85)'; g.font = '12px system-ui, sans-serif';
-        g.textAlign = 'left'; g.textBaseline = 'top';
-        g.fillText(n.lyric, x0 + 1, y + h / 2 + 2);
+    const tA = t - (nowX - KEY_W) / pps, tB = t + (W - nowX) / pps;
+    const i0 = Math.max(0, Math.floor((tA - c.t0) / c.hop)), i1 = Math.min(c.data.length - 1, Math.ceil((tB - c.t0) / c.hop));
+    // 元の歌声の線：正解の幅を太い帯で、中心を細い線で描く（大きく跳ぶところは線を切る）
+    const band = Math.max(4, ps * SS.tol / 50);
+    for (const [w, col] of [[band, 'rgba(255,255,255,.13)'], [2, 'rgba(255,255,255,.55)']]) {
+      g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round'; g.lineJoin = 'round';
+      g.beginPath();
+      let pen = false, pv = NaN;
+      for (let i = i0; i <= i1; i++) {
+        const v = c.data[i];
+        if (isNaN(v) || (!isNaN(pv) && Math.abs(v - pv) > 1.5)) pen = false;
+        if (!isNaN(v)) {
+          const x = nowX + (c.t0 + i * c.hop - t) * pps, y = midiToY(v);
+          if (pen) g.lineTo(x, y); else g.moveTo(x, y);
+          pen = true;
+        }
+        pv = v;
       }
+      g.stroke();
     }
     // 現在時刻の線
     g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 1;
     g.beginPath(); g.moveTo(Math.round(nowX) + .5, 0); g.lineTo(Math.round(nowX) + .5, H); g.stroke();
-    // 自分の声の軌跡（ガイドに当たっていれば緑、外れていれば赤）
+    // 自分の声の軌跡（元の歌声の幅に入っていれば緑、外れていれば赤）
     g.lineWidth = 3; g.lineCap = 'round';
     let prev = null;
     for (const p of history) {
@@ -1447,13 +1294,6 @@
       prev = { x, y, m, t: p.t };
     }
   }
-  function roundRect(x, y, w, h, r) {
-    if (w <= 0) return;
-    g.beginPath();
-    g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
-    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); g.fill();
-  }
-  sui.box.addEventListener('toggle', () => { if (sui.box.open) renderSongInfo(); });
 
   // ---- 画面の切り替え（タブ）と、歌うときの画面 ----
   let mode = ['free', 'practice', 'song', 'range'].includes(settings.mode) ? settings.mode : 'free';

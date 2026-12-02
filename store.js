@@ -1,4 +1,4 @@
-// 曲（メロディ、歌詞、音源）をブラウザ内の IndexedDB に保存する
+// 曲（歌声、伴奏、お手本の音程の線、歌詞）をブラウザ内の IndexedDB に保存する
 (function (global) {
   'use strict';
   const DB = 'pitch-practice', STORE = 'songs';
@@ -29,7 +29,7 @@
     /** 保存済みの曲の一覧（音源は含めない） */
     async list() {
       const all = await tx('readonly', (st) => st.getAll());
-      return (all || []).map((r) => ({ id: r.id, name: r.name, created: r.created, notes: r.notes.length, hasVocal: !!r.vocal, hasBacking: !!r.backing }))
+      return (all || []).map((r) => ({ id: r.id, name: r.name, created: r.created, hasVocal: !!r.vocal, hasBacking: !!r.backing }))
         .sort((a, b) => b.created - a.created);
     },
     get: (id) => tx('readonly', (st) => st.get(id)),
